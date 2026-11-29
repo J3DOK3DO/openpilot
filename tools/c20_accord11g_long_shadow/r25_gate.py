@@ -97,6 +97,41 @@ ALLOWED = {
   'tools/ci/tests/test_r25.py',
 }
 
+# Exact non-source outputs of the official device build. This is a scope list,
+# not build provenance: the release still requires the independent native
+# artifact checks and the committed prebuilt receipt.
+PANDA_BUILD_PROFILES = frozenset({
+  'body_h7', 'panda', 'panda_can_ignition_only', 'panda_h7',
+  'panda_h7_can_ignition_only', 'panda_h7_hkg_remote',
+  'panda_h7_hkg_remote_can_ignition_only', 'panda_h7_remote',
+  'panda_h7_remote_can_ignition_only', 'panda_h7_tesla_wake',
+  'panda_h7_tesla_wake_can_ignition_only', 'panda_hkg_remote',
+  'panda_hkg_remote_can_ignition_only', 'panda_remote',
+  'panda_remote_can_ignition_only', 'panda_tesla_wake',
+  'panda_tesla_wake_can_ignition_only',
+})
+BUILD_OUTPUTS = frozenset({
+  'msgq_repo/libmsgq.a', 'msgq_repo/libvisionipc.a',
+  'msgq_repo/msgq/_ipc.so', 'msgq_repo/msgq/visionipc/_visionipc.so',
+  'opendbc_repo/opendbc/can/_raw_value.so',
+  'openpilot/cereal/libcereal.a', 'openpilot/cereal/libsocketmaster.a',
+  'openpilot/common/libcommon.a', 'openpilot/selfdrive/pandad/libpanda.a',
+  'openpilot/system/loggerd/liblogger.a',
+  'openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/acados_ocp_long.json',
+  'openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/c_generated_code/Makefile',
+  'openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/c_generated_code/acados_ocp_solver_pyx.c',
+  'openpilot/selfdrive/locationd/models/generated/car.cpp',
+  'openpilot/selfdrive/locationd/models/generated/car.h',
+  'openpilot/selfdrive/locationd/models/generated/pose.cpp',
+  'openpilot/selfdrive/locationd/models/generated/pose.h',
+  'openpilot/starpilot/flm/_primitive_walk.binding.json',
+  'panda/board/obj/gitversion.h', 'panda/board/obj/version',
+  'panda/tests/libpanda/libpanda.so',
+  'rednose_repo/rednose/helpers/ekf_sym_pyx.so',
+  'rednose_repo/rednose/helpers/libekf_sym.a',
+} | {f'panda/board/obj/{profile}.bin.signed' for profile in PANDA_BUILD_PROFILES}
+  | {f'panda/board/obj/bootstub.{profile}.bin' for profile in PANDA_BUILD_PROFILES})
+
 FORBIDDEN = {'PubMaster', 'pub_sock', 'send', 'sendall', 'transmit', 'can_send', 'Panda',
              'CarController', 'carcontroller', 'carControl', 'set_safety_mode', 'setSafetyMode',
              'Params', 'put', 'put_bool'}
@@ -137,6 +172,8 @@ def command_path_audit(path: Path) -> list[str]:
 
 
 def _artifact_path(repo: Path, name: str) -> bool:
+  if name in BUILD_OUTPUTS:
+    return True
   path = Path(name)
   return (name.startswith('openpilot/') and '..' not in path.parts and
           not name.startswith(('openpilot/selfdrive/car/', 'openpilot/system/manager/')) and
