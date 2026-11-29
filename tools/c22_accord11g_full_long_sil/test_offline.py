@@ -8,7 +8,7 @@ from tools.c22_accord11g_full_long_sil.contract import SERVICES, admit
 from tools.c22_accord11g_full_long_sil.runner import ROOT, run
 from tools.c22_accord11g_full_long_sil.scenarios import cases, frame
 from tools.c22_accord11g_full_long_sil.source_gate import (PACKAGE, REVIEWED_FILES, admit_changed_paths,
-                                                         check, check_launcher, check_python)
+                                                         check, check_launcher, check_python, check_physical_inventory)
 
 
 class OfflineContractTests(unittest.TestCase):
@@ -84,6 +84,26 @@ class OfflineContractTests(unittest.TestCase):
       bad_python.write_text('def unsafe():\n  PubMaster([])\n')
       with self.assertRaises(RuntimeError):
         check_python(bad_python)
+
+
+
+  def test_physical_inventory_rejects_ignored_extensions_bytecode_and_directories(self):
+    with tempfile.TemporaryDirectory() as directory:
+      root = Path(directory) / 'offline'
+      root.mkdir()
+      for name in (Path(path).name for path in REVIEWED_FILES):
+        (root / name).write_text('synthetic test file')
+      check_physical_inventory(root)
+      for bad in ('runner.so', 'runner.cpython-312-x86_64-linux-gnu.so', 'payload.pyc', 'evil.tmp'):
+        p = root / bad
+        p.write_bytes(b'UNTRUSTED')
+        with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+          check_physical_inventory(root)
+        p.unlink()
+      p = root / '__pycache__'
+      p.mkdir()
+      with self.assertRaises(RuntimeError):
+        check_physical_inventory(root)
 
 
 

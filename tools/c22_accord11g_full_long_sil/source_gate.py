@@ -19,7 +19,7 @@ REVIEWED_FILES = frozenset(PACKAGE + name for name in (
   'test_native.py', 'test_offline.py',
 ))
 LAUNCHER = PACKAGE + 'run_native_qemu.sh'
-LAUNCHER_SHA256 = '595d78c8df08d55864b212b5da8541684de10f5fbb5c8791328ec5a381a78f58'
+LAUNCHER_SHA256 = 'c555da7833a2b3c595119dbce2ac158c09ecd7778353dc35d0f5105e784eab23'
 FORBIDDEN = ('PubMaster(', 'SubMaster(', 'sendcan', 'CANPacker', 'CarController(',
              'Panda(', 'Params(', 'CarController.update(', 'openpilotLongitudinalControl = True')
 FORBIDDEN_CALL_NAMES = frozenset(('PubMaster', 'SubMaster', 'Panda', 'Params',
@@ -62,6 +62,23 @@ def check_python(path: Path) -> None:
       raise RuntimeError(f'forbidden call {node.func.attr} in {path}')
 
 
+def check_physical_inventory(package_dir: Path) -> None:
+  """Audit every physical directory entry, including Git-ignored modules and caches.
+
+  Must also run from the shell launcher BEFORE any Python package import.
+  """
+  if not package_dir.is_dir() or package_dir.is_symlink():
+    raise RuntimeError('offline C22 package directory absent or symlinked')
+  expected = {Path(name).name for name in REVIEWED_FILES}
+  found = set()
+  for entry in package_dir.iterdir():
+    if entry.is_symlink() or not entry.is_file():
+      raise RuntimeError(f'unexpected directory or symlink: {entry}')
+    found.add(entry.name)
+  if found != expected:
+    raise RuntimeError(f'physical offline file inventory changed: extra={sorted(found-expected)}, missing={sorted(expected-found)}')
+
+
 def check(root: Path) -> None:
   root = root.resolve()
   def git(*args: str) -> str:
@@ -74,6 +91,7 @@ def check(root: Path) -> None:
   changed = set(git('diff', '--name-only', BASE).splitlines())
   changed.update(git('ls-files', '--others', '--exclude-standard').splitlines())
   admit_changed_paths(changed)
+  check_physical_inventory(root / PACKAGE)
   for name in sorted(REVIEWED_FILES):
     p = root / name
     if not p.is_file() or p.is_symlink():

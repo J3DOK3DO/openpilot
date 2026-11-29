@@ -14,6 +14,21 @@ if [[ "$repo_root" == /data/openpilot || "$repo_root" == /data/openpilot/* ]];th
   echo "REFUSE: physical Comma installation" >&2
   exit 44
 fi
+# Before starting Python, reject physical files that Git might ignore.
+# No bytecode caches, binary extension modules, unreviewed scripts or symlinks.
+c22_dir="$repo_root/tools/c22_accord11g_full_long_sil"
+[[ -d "$c22_dir" && ! -L "$c22_dir" ]] || { echo "HOLD: missing or symlinked offline package" >&2; exit 48; }
+c22_count=0
+for entry in "$c22_dir"/* "$c22_dir"/.[!.]* "$c22_dir"/..?*; do
+  [[ -e "$entry" || -L "$entry" ]] || continue
+  [[ -f "$entry" && ! -L "$entry" ]] || { echo "HOLD: unexpected directory or symlink in C22 package: $entry" >&2; exit 49; }
+  case "${entry##*/}" in
+    ARCHITECTURE.md|__init__.py|contract.py|matrix.py|run_native_qemu.sh|runner.py|scenarios.py|source_gate.py|test_native.py|test_offline.py) ;;
+    *) echo "HOLD: ignored/unreviewed executable or file in C22 package: $entry" >&2; exit 50 ;;
+  esac
+  c22_count=$((c22_count + 1))
+done
+[[ "$c22_count" == 10 ]] || { echo "HOLD: incomplete C22 package inventory" >&2; exit 51; }
 test "$(git -C "$c21" rev-parse HEAD)" = "$base" || { echo "REFUSE: frozen C21 baseline SHA mismatch" >&2; exit 45; }
 test -L "$c21/.venv-linux-arm64/bin/python" || { echo "REFUSE: missing frozen C21 ARM64 runtime" >&2; exit 46; }
 git -C "$repo_root" merge-base --is-ancestor "$base" HEAD || { echo "REFUSE: non-C21 worktree" >&2; exit 47; }
