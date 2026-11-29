@@ -30,6 +30,8 @@ def _digest(path: Path) -> str:
 
 
 def _build_artifact(repo: Path, name: str) -> bool:
+  if type(name) is not str:
+    return False
   path = Path(name)
   if path.is_absolute() or '..' in path.parts:
     return False
@@ -39,6 +41,36 @@ def _build_artifact(repo: Path, name: str) -> bool:
     return False
   full = repo / path
   return full.is_file() and not full.is_symlink()
+
+
+def _unique_object(pairs: list[tuple[str, object]]) -> dict:
+  result = {}
+  for key, value in pairs:
+    if key in result:
+      raise ValueError('duplicate build receipt key')
+    result[key] = value
+  return result
+
+
+def _changed_paths(repo: Path, older: str, newer: str) -> set[str]:
+  # NUL termination prevents Git's quoted-path display from hiding a filename.
+  return set(filter(None, _git(repo, 'diff', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none',
+                               '--no-renames', '--name-only', '-z', older, newer).split('\0')))
+
+
+def _committed_artifact(repo: Path, head: str, name: str, sha256: str) -> bool:
+  if not _build_artifact(repo, name) or type(sha256) is not str or re.fullmatch(r'[0-9a-f]{64}', sha256) is None:
+    return False
+  # A clean worktree can still have smudge filters. Bind the bytes being hashed
+  # to the regular blob Git will put into the release archive.
+  tree = _git(repo, 'ls-tree', head, '--', name)
+  metadata, separator, tree_name = tree.partition('\t')
+  if not separator or tree_name != name:
+    return False
+  fields = metadata.split()
+  if len(fields) != 3 or fields[0] not in ('100644', '100755') or fields[1] != 'blob':
+    return False
+  return _git(repo, 'hash-object', '--no-filters', name) == fields[2] and _digest(repo / name) == sha256
 
 
 def candidate(repo: Path, build_receipt: Path | None = None) -> dict:
@@ -62,22 +94,37 @@ def candidate(repo: Path, build_receipt: Path | None = None) -> dict:
     reasons.append('independent product build receipt not supplied')
   else:
     try:
-      receipt = json.loads(build_receipt.read_text())
+      receipt = json.loads(build_receipt.read_text(), object_pairs_hook=_unique_object)
+      if type(receipt) is not dict or set(receipt) != {'schema_version', 'source_revision', 'revision', 'build_system', 'build_exit', 'architecture', 'artifacts_sha256'}:
+        raise ValueError('invalid build receipt fields')
       artifacts = receipt['artifacts_sha256']
       source_revision = receipt['source_revision']
       if (type(source_revision) is not str or re.fullmatch(r'[0-9a-f]{40}', source_revision) is None or
           type(artifacts) is not dict or len(artifacts) > 500):
         raise ValueError('invalid build receipt source or artifact inventory')
       names = set(artifacts)
-      changed = set(_git(repo, 'diff', '--name-only', source_revision, gate['head']).splitlines())
-      if (set(receipt) != {'schema_version', 'source_revision', 'revision', 'build_system', 'build_exit', 'architecture', 'artifacts_sha256'} or
-          receipt['schema_version'] != 1 or receipt['revision'] != gate['head'] or
-          _git(repo, 'merge-base', source_revision, gate['head']) != source_revision or
-          changed - names - {'prebuilt', 'prebuilt.json'} or
-          receipt['build_system'] != 'scons' or receipt['build_exit'] != 0 or receipt['architecture'] != 'aarch64' or
-          not {str(p) for p in (*REQUIRED_ARM, *REQUIRED_MODELS)} <= names or
-          any(not _build_artifact(repo, name) or artifacts[name] != _digest(repo / name) for name in names)):
-        reasons.append('product build receipt mismatch')
+      product_line = _git(repo, 'rev-list', '--parents', '-n', '1', gate['head']).split()
+      source_line = _git(repo, 'rev-list', '--parents', '-n', '1', source_revision).split()
+      if (len(product_line) != 2 or product_line[0] != gate['head'] or product_line[1] != source_revision or
+          len(source_line) != 2 or source_line[0] != source_revision or source_revision == START or
+          _git(repo, 'merge-base', START, source_revision) != START):
+        reasons.append('product build receipt source lineage mismatch')
+      else:
+        source_changes = _changed_paths(repo, source_line[1], source_revision)
+        changed = _changed_paths(repo, source_revision, gate['head'])
+        markers = {'prebuilt', 'prebuilt.json'}
+        required = {str(p) for p in (*REQUIRED_ARM, *REQUIRED_MODELS)}
+        if (not source_changes or source_changes & (BUILD_OUTPUTS | {str(p) for p in MODEL_COMPONENTS} | markers) or
+            type(receipt['schema_version']) is not int or receipt['schema_version'] != 1 or
+            type(receipt['revision']) is not str or receipt['revision'] != gate['head'] or
+            type(receipt['build_exit']) is not int or receipt['build_exit'] != 0 or
+            receipt['build_system'] != 'scons' or receipt['architecture'] != 'aarch64' or
+            # Required inputs may predate this product commit. Every other
+            # receipt entry must correspond to an output changed by this build.
+            names != ((changed - markers) | required) or
+            any(not _build_artifact(repo, name) for name in changed - markers) or
+            any(not _committed_artifact(repo, gate['head'], name, artifacts[name]) for name in names)):
+          reasons.append('product build receipt mismatch')
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
       reasons.append('product build receipt unavailable or malformed')
   # The full release build has additional dependencies; this only admits packaging.

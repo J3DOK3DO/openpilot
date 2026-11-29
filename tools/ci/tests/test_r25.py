@@ -1,7 +1,10 @@
 """Synthetic isolation tests only; no assertion here claims native execution."""
+import copy
 import hashlib
 import json
+import subprocess
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -16,6 +19,7 @@ from tools.c20_accord11g_long_shadow.r25_gate import command_path_audit, evaluat
 from tools.c20_accord11g_long_shadow import r25_gate
 from tools.c20_accord11g_long_shadow.r25_model_assets import BUNDLED, MODEL_COMPONENTS, verify_models, verify_one
 from tools.c20_accord11g_long_shadow.r25_package import candidate
+from tools.c20_accord11g_long_shadow import r25_package as package
 from tools.c20_accord11g_long_shadow.python_mpc import verify_receipt
 
 
@@ -271,6 +275,170 @@ class R25SyntheticIsolation(unittest.TestCase):
   def test_r19_genuine_x86_receipt_remains_historical(self):
     self.assertEqual(verify_receipt(expected_sha256='bf69aedd22f4f143e6c6997e3ab64e84870f36315802c4321bdd6f2aadd0c561')['status'],
                      'VERIFIED_LOCAL_EXECUTION_RECEIPT')
+
+
+def git(repo, *args):
+  return subprocess.check_output(['git', '-C', str(repo), *args], text=True).strip()
+
+
+class PackageReceiptLineage(unittest.TestCase):
+  def setUp(self):
+    self.temporary = tempfile.TemporaryDirectory()
+    self.addCleanup(self.temporary.cleanup)
+    self.repo = Path(self.temporary.name) / 'repo'
+    self.repo.mkdir()
+    git(self.repo, 'init', '-q')
+    git(self.repo, 'config', 'user.name', 'Receipt Test')
+    git(self.repo, 'config', 'user.email', 'receipt@example.invalid')
+    self.artifacts = {}
+    (self.repo / 'baseline.txt').write_text('trusted testing base\n')
+    for name in (str(p) for p in (*package.REQUIRED_ARM, *package.REQUIRED_MODELS)):
+      self.add_artifact(name)
+    # A real catalog entry that exists but was unchanged by this build must
+    # not be smuggled into the receipt as an extra.
+    self.unchanged_extra = 'openpilot/selfdrive/pandad/pandad'
+    self.add_artifact(self.unchanged_extra)
+    del self.artifacts[self.unchanged_extra]
+    self.commit('baseline')
+    self.start = git(self.repo, 'rev-parse', 'HEAD')
+    (self.repo / 'source.txt').write_text('source change\n')
+    self.commit('source')
+    self.source = git(self.repo, 'rev-parse', 'HEAD')
+    self.add_artifact('openpilot/common/libparams_c.so')
+    (self.repo / 'prebuilt').touch()
+    (self.repo / 'prebuilt.json').write_text('{"fixture": true}\n')
+    self.commit('product')
+    self.product = git(self.repo, 'rev-parse', 'HEAD')
+    self.receipt = {
+      'schema_version': 1, 'source_revision': self.source, 'revision': self.product,
+      'build_system': 'scons', 'build_exit': 0, 'architecture': 'aarch64',
+      'artifacts_sha256': self.artifacts,
+    }
+    # Only the unrelated source, model and architecture gates are simulated.
+    # candidate() and every Git lineage, inventory and digest check run as written.
+    self.gate = {'git': 'CLEAN', 'head': self.product, 'source_audit': 'PASS',
+                 'reasons': [], 'exact_prebuilt_receipt': True}
+    self.patchers = [patch.object(package, 'START', self.start),
+                     patch.object(package, 'evaluate', return_value=self.gate),
+                     patch.object(package, 'verify_models', return_value=[])]
+    for patcher in self.patchers:
+      patcher.start()
+      self.addCleanup(patcher.stop)
+
+  def commit(self, message):
+    git(self.repo, 'add', '-A')
+    git(self.repo, 'commit', '-q', '-m', message)
+
+  def add_artifact(self, name):
+    path = self.repo / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = (b'\x7fELF' + b'\x02\x01' + bytes(12) + b'\xb7\x00' + name.encode()) if name in {str(p) for p in package.REQUIRED_ARM} else name.encode()
+    path.write_bytes(data)
+    self.artifacts[name] = hashlib.sha256(data).hexdigest()
+
+  def result(self, receipt):
+    path = Path(self.temporary.name) / 'receipt.json'
+    path.write_text(json.dumps(receipt))
+    return package.candidate(self.repo, path)
+
+  def assert_blocked(self, receipt):
+    result = self.result(receipt)
+    self.assertEqual(result['status'], 'BLOCKED', result)
+    self.assertTrue(any('receipt' in reason for reason in result['reasons']), result)
+
+  def test_complete_direct_parent_receipt_passes(self):
+    self.assertEqual(self.result(self.receipt)['status'], 'PACKAGE_ELIGIBLE_UNVERIFIED_DEVICE')
+
+  def test_product_self_source_and_required_only_receipt_rejected(self):
+    forged = copy.deepcopy(self.receipt)
+    forged['source_revision'] = self.product
+    forged['artifacts_sha256'] = {name: forged['artifacts_sha256'][name]
+                                   for name in map(str, (*package.REQUIRED_ARM, *package.REQUIRED_MODELS))}
+    self.assert_blocked(forged)
+
+  def test_omitted_generated_output_and_extra_unchanged_output_rejected(self):
+    omitted = copy.deepcopy(self.receipt)
+    del omitted['artifacts_sha256']['openpilot/common/libparams_c.so']
+    self.assert_blocked(omitted)
+    omitted_required = copy.deepcopy(self.receipt)
+    del omitted_required['artifacts_sha256'][str(package.REQUIRED_ARM[0])]
+    self.assert_blocked(omitted_required)
+    extra = copy.deepcopy(self.receipt)
+    name = self.unchanged_extra
+    extra['artifacts_sha256'][name] = hashlib.sha256(name.encode()).hexdigest()
+    self.assert_blocked(extra)
+
+  def test_non_parent_ancestor_and_unrelated_commit_rejected(self):
+    ancestor = copy.deepcopy(self.receipt)
+    ancestor['source_revision'] = self.start
+    self.assert_blocked(ancestor)
+    git(self.repo, 'checkout', '-q', '-b', 'unrelated', self.start)
+    (self.repo / 'other_source.txt').write_text('other\n')
+    self.commit('unrelated source')
+    sibling = git(self.repo, 'rev-parse', 'HEAD')
+    git(self.repo, 'checkout', '-q', self.product)
+    unrelated = copy.deepcopy(self.receipt)
+    unrelated['source_revision'] = sibling
+    self.assert_blocked(unrelated)
+
+  def test_unauthorized_path_bad_hash_and_malformed_inputs_rejected(self):
+    for value in ('0' * 64, 42, None):
+      receipt = copy.deepcopy(self.receipt)
+      receipt['artifacts_sha256']['openpilot/common/libparams_c.so'] = value
+      self.assert_blocked(receipt)
+    for name in ('../escape.so', 'openpilot/system/manager/unsafe.so', 'prebuilt.json'):
+      receipt = copy.deepcopy(self.receipt)
+      receipt['artifacts_sha256'][name] = '0' * 64
+      self.assert_blocked(receipt)
+    for value in (False, None, 'bad', self.product):
+      receipt = copy.deepcopy(self.receipt)
+      receipt['source_revision'] = value
+      self.assert_blocked(receipt)
+    for field, value in (('schema_version', True), ('build_exit', False),
+                         ('artifacts_sha256', [])):
+      receipt = copy.deepcopy(self.receipt)
+      receipt[field] = value
+      self.assert_blocked(receipt)
+
+  def test_product_source_change_and_symlink_artifact_rejected(self):
+    git(self.repo, 'reset', '--soft', self.source)
+    (self.repo / 'source.txt').write_text('modified after build\n')
+    self.commit('product with source change')
+    changed_source = copy.deepcopy(self.receipt)
+    changed_source['revision'] = self.gate['head'] = git(self.repo, 'rev-parse', 'HEAD')
+    self.assert_blocked(changed_source)
+
+    git(self.repo, 'reset', '--soft', self.source)
+    (self.repo / 'source.txt').write_text('source change\n')
+    artifact = self.repo / 'openpilot/common/libparams_c.so'
+    data = artifact.read_bytes()
+    artifact.unlink()
+    outside = Path(self.temporary.name) / 'outside.so'
+    outside.write_bytes(data)
+    artifact.symlink_to(outside)
+    self.commit('product with symlink')
+    symlink = copy.deepcopy(self.receipt)
+    symlink['revision'] = self.gate['head'] = git(self.repo, 'rev-parse', 'HEAD')
+    self.assert_blocked(symlink)
+
+  def test_source_commit_with_generated_output_and_duplicate_json_key_rejected(self):
+    path = Path(self.temporary.name) / 'receipt.json'
+    path.write_text(json.dumps(self.receipt).replace('"schema_version": 1,', '"schema_version": 1, "schema_version": 1,', 1))
+    self.assertEqual(package.candidate(self.repo, path)['status'], 'BLOCKED')
+
+    git(self.repo, 'checkout', '-q', '-b', 'tainted_source', self.start)
+    (self.repo / 'source.txt').write_text('source change\n')
+    (self.repo / self.unchanged_extra).write_bytes(b'changed generated output')
+    self.commit('source plus generated output')
+    source = git(self.repo, 'rev-parse', 'HEAD')
+    self.add_artifact('openpilot/common/libparams_c.so')
+    (self.repo / 'prebuilt').touch()
+    (self.repo / 'prebuilt.json').write_text('{"fixture": true}\n')
+    self.commit('product after tainted source')
+    tainted = copy.deepcopy(self.receipt)
+    tainted['source_revision'] = source
+    tainted['revision'] = self.gate['head'] = git(self.repo, 'rev-parse', 'HEAD')
+    self.assert_blocked(tainted)
 
 
 if __name__ == '__main__':
