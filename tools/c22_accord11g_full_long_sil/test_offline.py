@@ -2,11 +2,13 @@ import ast
 from dataclasses import replace
 from pathlib import Path
 import unittest
+import tempfile
 
 from tools.c22_accord11g_full_long_sil.contract import SERVICES, admit
 from tools.c22_accord11g_full_long_sil.runner import ROOT, run
 from tools.c22_accord11g_full_long_sil.scenarios import cases, frame
-from tools.c22_accord11g_full_long_sil.source_gate import check
+from tools.c22_accord11g_full_long_sil.source_gate import (PACKAGE, REVIEWED_FILES, admit_changed_paths,
+                                                         check, check_launcher, check_python)
 
 
 class OfflineContractTests(unittest.TestCase):
@@ -60,6 +62,29 @@ class OfflineContractTests(unittest.TestCase):
     self.assertEqual(admit(sample, sample.tick_ns), 'nonmonotonic_tick')
     with self.assertRaises(ValueError):
       run((sample,) * 257, native=False)
+
+
+  def test_exact_reviewed_file_catalog_rejects_unreviewed_shell_and_missing_files(self):
+    admit_changed_paths(REVIEWED_FILES)
+    for extra in (PACKAGE + 'unreviewed.sh', PACKAGE + 'stealth_payload.py',
+                  'openpilot/system/manager/evil.py'):
+      with self.subTest(extra=extra), self.assertRaises(RuntimeError):
+        admit_changed_paths(REVIEWED_FILES | {extra})
+    with self.assertRaises(RuntimeError):
+      admit_changed_paths(REVIEWED_FILES - {PACKAGE + 'runner.py'})
+
+  def test_native_launcher_digest_and_prohibited_calls_fail_closed(self):
+    check_launcher(ROOT / PACKAGE / 'run_native_qemu.sh')
+    with tempfile.TemporaryDirectory() as directory:
+      bad_shell = Path(directory) / 'run_native_qemu.sh'
+      bad_shell.write_text('#!/bin/sh\necho unreviewed\n')
+      with self.assertRaises(RuntimeError):
+        check_launcher(bad_shell)
+      bad_python = Path(directory) / 'stealth.py'
+      bad_python.write_text('def unsafe():\n  PubMaster([])\n')
+      with self.assertRaises(RuntimeError):
+        check_python(bad_python)
+
 
 
 if __name__ == '__main__':

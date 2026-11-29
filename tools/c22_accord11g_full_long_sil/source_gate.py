@@ -1,24 +1,87 @@
-"""Reject source changes outside this additive offline package."""
+"""Fail-closed, exact-file C22 offline simulation admission.
+
+A scope check is defense-in-depth, not a replacement for independent source
+review, native testing or physical safety qualification. No active longitudinal.
+"""
+from __future__ import annotations
+
+import ast
+import hashlib
 from pathlib import Path
 import subprocess
+from collections.abc import Iterable
 
 BASE = 'a567ef0fd00a66486ade4d555ccd1486ec9d01b3'
 PACKAGE = 'tools/c22_accord11g_full_long_sil/'
+REVIEWED_FILES = frozenset(PACKAGE + name for name in (
+  'ARCHITECTURE.md', '__init__.py', 'contract.py', 'matrix.py',
+  'run_native_qemu.sh', 'runner.py', 'scenarios.py', 'source_gate.py',
+  'test_native.py', 'test_offline.py',
+))
+LAUNCHER = PACKAGE + 'run_native_qemu.sh'
+LAUNCHER_SHA256 = '595d78c8df08d55864b212b5da8541684de10f5fbb5c8791328ec5a381a78f58'
 FORBIDDEN = ('PubMaster(', 'SubMaster(', 'sendcan', 'CANPacker', 'CarController(',
              'Panda(', 'Params(', 'CarController.update(', 'openpilotLongitudinalControl = True')
+FORBIDDEN_CALL_NAMES = frozenset(('PubMaster', 'SubMaster', 'Panda', 'Params',
+                                  'CarController', 'CANPacker', 'exec', 'eval', '__import__'))
+FORBIDDEN_CALL_ATTRIBUTES = frozenset(('sendcan', 'can_send', 'set_safety_mode',
+                                       'setSafetyMode', 'transmit'))
+
+
+def admit_changed_paths(names: Iterable[str]) -> None:
+  """Require the exact independently reviewed C22 tool set; no extra scripts."""
+  actual = set(names)
+  extra = sorted(actual - REVIEWED_FILES)
+  missing = sorted(REVIEWED_FILES - actual)
+  if extra or missing:
+    raise RuntimeError(f'unreviewed C22 paths or missing reviewed files: extra={extra}, missing={missing}')
+
+
+def check_launcher(path: Path) -> None:
+  """Bind the execution-capable shell launcher to its reviewed content digest."""
+  if not path.is_file() or path.is_symlink():
+    raise RuntimeError('offline native launcher missing or symlinked')
+  if hashlib.sha256(path.read_bytes()).hexdigest() != LAUNCHER_SHA256:
+    raise RuntimeError('offline native launcher has not been reviewed')
+
+
+def check_python(path: Path) -> None:
+  """Detect direct prohibited calls even in the gate and its own test modules."""
+  if not path.is_file() or path.is_symlink():
+    raise RuntimeError(f'unsafe missing or symlinked Python source: {path}')
+  try:
+    tree = ast.parse(path.read_text())
+  except (OSError, UnicodeError, SyntaxError) as exc:
+    raise RuntimeError(f'invalid C22 Python source: {path}') from exc
+  for node in ast.walk(tree):
+    if not isinstance(node, ast.Call):
+      continue
+    if isinstance(node.func, ast.Name) and node.func.id in FORBIDDEN_CALL_NAMES:
+      raise RuntimeError(f'forbidden call {node.func.id} in {path}')
+    if isinstance(node.func, ast.Attribute) and node.func.attr in FORBIDDEN_CALL_ATTRIBUTES:
+      raise RuntimeError(f'forbidden call {node.func.attr} in {path}')
 
 
 def check(root: Path) -> None:
-  def git(*args):
-    return subprocess.run(('git', *args), cwd=root, capture_output=True, text=True, check=True).stdout.strip()
+  root = root.resolve()
+  def git(*args: str) -> str:
+    # Preserve porcelain leading status columns; remove only Git line endings.
+    return subprocess.run(('git', *args), cwd=root, capture_output=True,
+                          text=True, check=True, timeout=20).stdout.rstrip(chr(13) + chr(10))
+
   if git('rev-parse', BASE) != BASE or git('merge-base', BASE, 'HEAD') != BASE:
-    raise RuntimeError('frozen baseline is not ancestor')
+    raise RuntimeError('frozen C21 baseline is not an ancestor')
   changed = set(git('diff', '--name-only', BASE).splitlines())
   changed.update(git('ls-files', '--others', '--exclude-standard').splitlines())
-  if any(not path.startswith(PACKAGE) for path in changed):
-    raise RuntimeError(f'protected source changed: {sorted(changed)}')
-  for path in changed:
-    if Path(path).suffix == '.py' and Path(path).name not in ('source_gate.py', 'test_offline.py'):
-      source = (root / path).read_text()
-      if any(token in source for token in FORBIDDEN):
-        raise RuntimeError(f'forbidden API in {path}')
+  admit_changed_paths(changed)
+  for name in sorted(REVIEWED_FILES):
+    p = root / name
+    if not p.is_file() or p.is_symlink():
+      raise RuntimeError(f'missing or symlinked reviewed C22 file: {name}')
+    if p.suffix == '.py':
+      check_python(p)
+      # Static source audit is deliberately secondary to AST and exact scope.
+      if p.name not in ('source_gate.py', 'test_offline.py'):
+        if any(token in p.read_text() for token in FORBIDDEN):
+          raise RuntimeError(f'forbidden API in {name}')
+  check_launcher(root / LAUNCHER)
