@@ -19,7 +19,9 @@ from opendbc.car.volvo.discovery import normal_bus_topology as volvo_normal_bus_
 from opendbc.car.hyundai.discovery import kona_electric_se_candidate, normal_bus_topology
 from opendbc.car.hyundai.values import CAR as HYUNDAI
 from opendbc.car.honda.discovery import (eps_needs_obd as honda_eps_needs_obd, nidec_bus0_topology,
-                                         normal_bus_topology as honda_normal_bus_topology)
+                                         normal_bus_topology as honda_normal_bus_topology,
+                                         accord_11g_topology, accord_11g_seed, accord_11g_plausible,
+                                         accord_11g_bus0_queries, accord_11g_fw, HOLD)
 from opendbc.car.honda.values import CAR as HONDA, HondaFlags
 from opendbc.car.mazda.discovery import normal_bus0_topology as mazda_normal_bus0_topology
 from opendbc.car.chrysler.discovery import normal_bus_topology as chrysler_normal_bus_topology
@@ -132,6 +134,7 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
   skip_fw_query = os.environ.get('SKIP_FW_QUERY', False)
   disable_fw_cache = os.environ.get('DISABLE_FW_CACHE', False)
   ecu_rx_addrs = set()
+  accord_hold = False
 
   normal_bus_packets = []
 
@@ -139,6 +142,18 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
     packets = can_recv(**kwargs)
     normal_bus_packets.extend(packets)
     return packets
+
+  def accord_11g_partial_probe():
+    if not accord_11g_bus0_queries() or not accord_11g_seed(normal_bus_packets):
+      return None
+    # Passive observation only. Both elapsed time and read count bound the wait.
+    deadline = start_time + 0.65
+    for _ in range(48):
+      if time.monotonic() >= deadline or accord_11g_topology(normal_bus_packets):
+        break
+      if not observe_normal_bus(wait_for_one=False):
+        time.sleep(min(0.01, max(0., deadline - time.monotonic())))
+    return 'honda_accord_11g' if accord_11g_plausible(normal_bus_packets) else None
 
   start_time = time.monotonic()
   if not skip_fw_query:
@@ -196,18 +211,27 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
           gm_probe=gm_normal_bus0_topology if _gm_fw_uses_normal_bus0() else None,
           volvo_probe=volvo_probe,
           tesla_probe=tesla_normal_bus0_topology if _tesla_fw_uses_normal_bus0() else None) or
+          ('honda_accord_11g' if accord_11g_bus0_queries() and accord_11g_topology(normal_bus_packets) else None) or
           ('honda' if honda_normal_bus_topology(normal_bus_packets) else None) or
           ('honda_nidec' if nidec_bus0_topology(normal_bus_packets) else None) or
           ('chrysler' if chrysler_normal_bus_topology(normal_bus_packets) else None) or
-          ('mazda' if mazda_normal_bus0_topology(normal_bus_packets) else None)) is not None:
+          ('mazda' if mazda_normal_bus0_topology(normal_bus_packets) else None) or
+          accord_11g_partial_probe()) is not None:
 
         set_obd_multiplexing(False)
         warmup_remaining = 0.1 - (time.monotonic() - start_time)
         if warmup_remaining > 0:
           time.sleep(warmup_remaining)
-        vin_buses = (0,) if normal_brand in ('ford', 'gm', 'volvo', 'tesla', 'chrysler', 'honda_nidec', 'mazda') else (0, 1)
+        vin_buses = (0,) if normal_brand in ('ford', 'gm', 'volvo', 'tesla', 'chrysler', 'honda_nidec', 'honda_accord_11g', 'mazda') else (0, 1)
         vin_rx_addr, vin_rx_bus, vin = get_vin(can_recv, can_send, vin_buses)
-        if normal_brand == 'honda_nidec':
+        if normal_brand == 'honda_accord_11g':
+          car_fw, outcome = accord_11g_fw(
+            lambda **kw: get_fw_versions(can_recv, can_send, set_obd_multiplexing, **kw), vin, start=start_time)
+          # Even attributable foreign Honda firmware on Accord wiring does not
+          # authorize a CAN2 OBD sweep or an Accord identity.
+          accord_hold = outcome != 'identified'
+          full_scan = False
+        elif normal_brand == 'honda_nidec':
           car_fw = get_fw_versions(can_recv, can_send, set_obd_multiplexing, query_brand='honda', query_bus=0)
           exact, matches = match_fw_to_car(car_fw, vin)
           full_scan = not (exact and len(matches) == 1 and any(
@@ -275,8 +299,11 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
   # Refine after both automatic sources, before the explicit override below.
   if not fixed_fingerprint:
     car_fingerprint = automatic_bolt_candidate(car_fingerprint, finger, camera_cruise_messages, vin)
+    if accord_hold:
+      car_fingerprint = None
     if car_fingerprint is None:
-      car_fingerprint = kona_electric_se_candidate(vin, finger, car_fw)
+      if not accord_hold:
+        car_fingerprint = kona_electric_se_candidate(vin, finger, car_fw)
     if car_fingerprint == 'SUBARU_IMPREZA' and source == CarParams.FingerprintSource.fw and exact_match:
       # Subaru's early GT Crosstrek and Impreza share a firmware bucket.
       # NHTSA vPIC identifies JF2GT with model-year codes J and K as Crosstrek.
