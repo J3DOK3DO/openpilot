@@ -11,6 +11,8 @@ from pathlib import Path
 import subprocess
 from collections.abc import Iterable
 
+from tools.c20_accord11g_long_shadow.r25_gate import BUILD_OUTPUTS, MODEL_COMPONENTS
+
 BASE = 'a567ef0fd00a66486ade4d555ccd1486ec9d01b3'
 PACKAGE = 'tools/c22_accord11g_full_long_sil/'
 ORIGINAL_FILES = frozenset(PACKAGE + name for name in (
@@ -25,6 +27,8 @@ EG_FILES = frozenset((
   'tools/c22_rcm_eg_architecture.md',
 ))
 REVIEWED_FILES = ORIGINAL_FILES | EG_FILES
+# Exact output catalog from the independently reviewed R25 native build contract.
+PRODUCT_FILES = frozenset(set(BUILD_OUTPUTS) | {str(p) for p in MODEL_COMPONENTS} | {'prebuilt', 'prebuilt.json'})
 LAUNCHER = PACKAGE + 'run_native_qemu.sh'
 LAUNCHER_SHA256 = 'c555da7833a2b3c595119dbce2ac158c09ecd7778353dc35d0f5105e784eab23'
 EG_LAUNCHER = 'tools/c22_rcm_offline_replay.sh'
@@ -41,10 +45,12 @@ FORBIDDEN_CALL_ATTRIBUTES = frozenset(('sendcan', 'can_send', 'set_safety_mode',
 def admit_changed_paths(names: Iterable[str]) -> None:
   """Require the exact independently reviewed C22 tool set; no extra scripts."""
   actual = set(names)
-  extra = sorted(actual - REVIEWED_FILES)
+  extra = sorted(actual - REVIEWED_FILES - PRODUCT_FILES)
   missing = sorted(REVIEWED_FILES - actual)
   if extra or missing:
     raise RuntimeError(f'unreviewed C22 paths or missing reviewed files: extra={extra}, missing={missing}')
+  if actual & PRODUCT_FILES and 'prebuilt.json' not in actual:
+    raise RuntimeError('native product outputs require exact prebuilt receipt')
 
 
 def check_launcher(path: Path) -> None:
@@ -119,6 +125,16 @@ def check(root: Path) -> None:
   changed = set(git('diff', '--name-only', BASE).splitlines())
   changed.update(git('ls-files', '--others', '--exclude-standard').splitlines())
   admit_changed_paths(changed)
+  # The native outputs may be admitted ONLY from a clean direct-child product
+  # commit of the reviewed source commit, with exact product-only delta.
+  if changed & PRODUCT_FILES:
+    if git('status', '--porcelain', '--untracked-files=all'):
+      raise RuntimeError('unsealed or dirty native product checkout')
+    source_parent = git('rev-parse', 'HEAD^')
+    source_paths = set(git('diff', '--name-only', BASE, source_parent).splitlines())
+    product_paths = set(git('diff', '--name-only', source_parent, 'HEAD').splitlines())
+    if source_paths != REVIEWED_FILES or not product_paths or 'prebuilt.json' not in product_paths or product_paths - PRODUCT_FILES:
+      raise RuntimeError('unapproved source/product commit split or missing prebuilt receipt')
   check_physical_inventory(root / PACKAGE)
   check_eg_inventory(root)
   for name in sorted(REVIEWED_FILES):

@@ -7,7 +7,7 @@ import tempfile
 from tools.c22_accord11g_full_long_sil.contract import SERVICES, admit
 from tools.c22_accord11g_full_long_sil.runner import ROOT, run
 from tools.c22_accord11g_full_long_sil.scenarios import cases, frame
-from tools.c22_accord11g_full_long_sil.source_gate import (PACKAGE, ORIGINAL_FILES, REVIEWED_FILES, admit_changed_paths,
+from tools.c22_accord11g_full_long_sil.source_gate import (PACKAGE, ORIGINAL_FILES, REVIEWED_FILES, PRODUCT_FILES, admit_changed_paths,
                                                          check, check_launcher, check_python, check_physical_inventory)
 
 
@@ -105,6 +105,17 @@ class OfflineContractTests(unittest.TestCase):
       with self.assertRaises(RuntimeError):
         check_physical_inventory(root)
 
+
+
+  def test_explicit_authenticated_native_artifact_path_admission(self):
+    # Path scope is not a substitute for the official build receipt or Panda signing.
+    admit_changed_paths(REVIEWED_FILES | PRODUCT_FILES)
+    for bad in ('openpilot/starpilot/unsafe.so', 'openpilot/starpilot/unsafe.pkl',
+                'panda/board/obj/evil.signed', 'openpilot/selfdrive/car/honda/evil.py'):
+      with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+        admit_changed_paths(REVIEWED_FILES | PRODUCT_FILES | {bad})
+    with self.assertRaises(RuntimeError):
+      admit_changed_paths(REVIEWED_FILES | {next(iter(PRODUCT_FILES - {'prebuilt.json', 'prebuilt'}))})
 
 
 if __name__ == '__main__':
