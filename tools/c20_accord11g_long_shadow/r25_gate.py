@@ -111,6 +111,32 @@ PANDA_BUILD_PROFILES = frozenset({
   'panda_tesla_wake_can_ignition_only',
 })
 BUILD_OUTPUTS = frozenset({
+  'openpilot/common/libparams_c.so',
+  'openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/c_generated_code/acados_ocp_solver_pyx.so',
+  'openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/c_generated_code/libacados_ocp_solver_long.so',
+  'openpilot/selfdrive/locationd/models/generated/libcar.so',
+  'openpilot/selfdrive/locationd/models/generated/libpose.so',
+  'openpilot/selfdrive/pandad/main.o',
+  'openpilot/selfdrive/pandad/panda.o',
+  'openpilot/selfdrive/pandad/panda_safety.o',
+  'openpilot/selfdrive/pandad/panda_usb.o',
+  'openpilot/selfdrive/pandad/pandad',
+  'openpilot/selfdrive/pandad/pandad.o',
+  'openpilot/selfdrive/pandad/spi.o',
+  'openpilot/starpilot/audio/native/libaudio_mixer.so',
+  'openpilot/starpilot/flm/_primitive_walk.so',
+  'openpilot/starpilot/system/starport/hw/libstarport_encoder.so',
+  'openpilot/starpilot/ui/native/_raylib_extra.so',
+  'openpilot/system/camerad/camerad',
+  'openpilot/system/loggerd/bootlog',
+  'openpilot/system/loggerd/encoderd',
+  'openpilot/system/loggerd/loggerd',
+  'openpilot/tools/replay/libmedia_mux.so',
+  'openpilot/tools/replay/replay',
+  'openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/c_generated_code/libacados.so',
+  'openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/c_generated_code/libblasfeo.so',
+  'openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/c_generated_code/libhpipm.so',
+  'openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/c_generated_code/libqpOASES_e.so.3.1',
   'msgq_repo/libmsgq.a', 'msgq_repo/libvisionipc.a',
   'msgq_repo/msgq/_ipc.so', 'msgq_repo/msgq/visionipc/_visionipc.so',
   'opendbc_repo/opendbc/can/_raw_value.so',
@@ -172,14 +198,12 @@ def command_path_audit(path: Path) -> list[str]:
 
 
 def _artifact_path(repo: Path, name: str) -> bool:
-  if name in BUILD_OUTPUTS:
-    return True
+  # Scope eligibility is an explicit release-source allowlist, NOT validation
+  # of actual build provenance. A filename suffix or ELF header is insufficient.
   path = Path(name)
-  return (name.startswith('openpilot/') and '..' not in path.parts and
-          not name.startswith(('openpilot/selfdrive/car/', 'openpilot/system/manager/')) and
-          (path.suffix in ('.so', '.pkl', '.bin', '.thneed', '.dlc') or
-           name in {str(component) for component in MODEL_COMPONENTS} or
-           elf_machine(repo / path) == 'aarch64'))
+  if path.is_absolute() or '..' in path.parts:
+    return False
+  return name in BUILD_OUTPUTS or name in {str(component) for component in MODEL_COMPONENTS}
 
 
 def evaluate(repo: Path) -> dict:

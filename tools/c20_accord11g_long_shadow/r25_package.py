@@ -10,7 +10,7 @@ import subprocess
 import tarfile
 
 from .native_preflight import elf_machine
-from .r25_gate import START, _git, evaluate
+from .r25_gate import START, _git, evaluate, BUILD_OUTPUTS
 from .r25_model_assets import MODEL_COMPONENTS, verify_models
 
 MAX_ARCHIVE = 1_500_000_000
@@ -31,14 +31,14 @@ def _digest(path: Path) -> str:
 
 def _build_artifact(repo: Path, name: str) -> bool:
   path = Path(name)
-  if (path.is_absolute() or '..' in path.parts or not name.startswith('openpilot/') or
-      name.startswith(('openpilot/selfdrive/car/', 'openpilot/selfdrive/controls/controls', 'openpilot/system/manager/'))):
+  if path.is_absolute() or '..' in path.parts:
+    return False
+  # Only the exact declared device build outputs and catalog-pinned model
+  # files are eligible for an archive build receipt. Extension alone is unsafe.
+  if name not in BUILD_OUTPUTS and name not in {str(component) for component in MODEL_COMPONENTS}:
     return False
   full = repo / path
-  return (full.is_file() and not full.is_symlink() and
-          (path.suffix in ('.so', '.pkl', '.bin', '.thneed', '.dlc') or
-           name in {str(component) for component in MODEL_COMPONENTS} or
-           elf_machine(full) == 'aarch64'))
+  return full.is_file() and not full.is_symlink()
 
 
 def candidate(repo: Path, build_receipt: Path | None = None) -> dict:

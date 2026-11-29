@@ -239,6 +239,22 @@ class R25SyntheticIsolation(unittest.TestCase):
     self.assertEqual(gate['PATH_B2_ACTIVE_LONGITUDINAL'], 'NO_GO')
     self.assertFalse(gate['installable'])
 
+  def test_c21_suffix_only_untrusted_artifacts_are_denied(self):
+    from tools.c20_accord11g_long_shadow.r25_package import _build_artifact
+    import tempfile
+    with tempfile.TemporaryDirectory() as directory:
+      repo = Path(directory)
+      for name in ('openpilot/starpilot/unsafe.so', 'openpilot/starpilot/unsafe.pkl',
+                   'openpilot/system/manager/unsafe.so', 'openpilot/selfdrive/car/honda/unsafe.so'):
+        full = repo / name
+        full.parent.mkdir(parents=True, exist_ok=True)
+        full.write_bytes(b'NON_ELF_UNBUILT_UNTRUSTED_FILE')
+        self.assertFalse(r25_gate._artifact_path(repo, name), name)
+        self.assertFalse(_build_artifact(repo, name), name)
+      # An actual build candidate requires this explicit path plus independent
+      # compiler/source hashes and receipt; filename permission alone is not PASS.
+      self.assertTrue(r25_gate._artifact_path(repo, 'openpilot/common/libparams_c.so'))
+
   def test_c21_scope_rejects_unlisted_manager_change(self):
     repo = Path(__file__).resolve().parents[3]
     real_git = r25_gate._git
