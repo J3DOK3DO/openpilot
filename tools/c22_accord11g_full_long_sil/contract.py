@@ -29,6 +29,10 @@ class Sample:
   solver_fault: bool = False
   pitch_rad: float = 0.0
   stop_distance_m: float | None = None
+  invalid_service: str | None = None
+  roll_rad: float = 0.0
+  steering_angle_deg: float = 0.0
+  angle_offset_deg: float = 0.0
 
 
 def admit(sample: Sample, last_tick_ns: int | None, last_stamps: dict[str, int] | None = None) -> str | None:
@@ -40,6 +44,10 @@ def admit(sample: Sample, last_tick_ns: int | None, last_stamps: dict[str, int] 
     return 'nonmonotonic_tick'
   if type(sample.stamps) is not dict or set(sample.stamps) != set(SERVICES):
     return 'missing_service'
+  if sample.invalid_service is not None:
+    if sample.invalid_service not in SERVICES:
+      return 'invalid_service_name'
+    return f'invalid_{sample.invalid_service}'
   for name in SERVICES:
     stamp = sample.stamps[name]
     if type(stamp) is not int or stamp <= 0 or stamp > sample.tick_ns or sample.tick_ns - stamp > MAX_AGE_NS:
@@ -49,12 +57,14 @@ def admit(sample: Sample, last_tick_ns: int | None, last_stamps: dict[str, int] 
   if max(sample.stamps.values()) - min(sample.stamps.values()) > MAX_AGE_NS:
     return 'incoherent_stamps'
   values = (sample.speed_mps, sample.accel_mps2, sample.cruise_kph,
-            sample.lead_speed_mps, sample.pitch_rad)
+            sample.lead_speed_mps, sample.pitch_rad, sample.roll_rad,
+            sample.steering_angle_deg, sample.angle_offset_deg)
   if any(type(v) not in (int, float) or not math.isfinite(v) for v in values):
     return 'nonfinite_input'
   if not (0 <= sample.speed_mps <= 70 and -10 <= sample.accel_mps2 <= 10 and
           0 < sample.cruise_kph <= 160 and 0 <= sample.lead_speed_mps <= 70 and
-          abs(sample.pitch_rad) <= .3):
+          abs(sample.pitch_rad) <= .3 and abs(sample.roll_rad) <= .3 and
+          abs(sample.steering_angle_deg) <= 720 and abs(sample.angle_offset_deg) <= 20):
     return 'out_of_range'
   if sample.lead_m is not None and (type(sample.lead_m) not in (int, float) or
                                     not math.isfinite(sample.lead_m) or not 0 < sample.lead_m <= 500):

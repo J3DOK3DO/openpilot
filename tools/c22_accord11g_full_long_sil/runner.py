@@ -87,10 +87,13 @@ class NativeStack:
     cs.standstill = s.speed_mps < .01
     cs.gasPressed = s.gas
     cs.brakePressed = s.brake
+    cs.steeringAngleDeg = s.steering_angle_deg
     cc = events['carControl'].carControl
     cc.enabled = True
     cc.longActive = True
     cc.orientationNED = [0., s.pitch_rad, 0.]
+    events['vehicleParameters'].vehicleParameters.roll = s.roll_rad
+    events['vehicleParameters'].vehicleParameters.angleOffsetDeg = s.angle_offset_deg
     events['controlsState'].controlsState.longControlState = self.LongCtrlState.pid
     events['selfdriveState'].selfdriveState.enabled = True
     events['selfdriveState'].selfdriveState.experimentalMode = s.model_stop

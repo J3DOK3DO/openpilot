@@ -13,19 +13,29 @@ from collections.abc import Iterable
 
 BASE = 'a567ef0fd00a66486ade4d555ccd1486ec9d01b3'
 PACKAGE = 'tools/c22_accord11g_full_long_sil/'
-REVIEWED_FILES = frozenset(PACKAGE + name for name in (
+ORIGINAL_FILES = frozenset(PACKAGE + name for name in (
   'ARCHITECTURE.md', '__init__.py', 'contract.py', 'matrix.py',
   'run_native_qemu.sh', 'runner.py', 'scenarios.py', 'source_gate.py',
   'test_native.py', 'test_offline.py',
 ))
+EG_FILES = frozenset((
+  'openpilot/starpilot/longitudinal/c22_rcm_evaluator.py',
+  'tools/c22_rcm_offline_replay.sh',
+  'tools/c22_rcm_evaluator_test.py',
+  'tools/c22_rcm_eg_architecture.md',
+))
+REVIEWED_FILES = ORIGINAL_FILES | EG_FILES
 LAUNCHER = PACKAGE + 'run_native_qemu.sh'
 LAUNCHER_SHA256 = 'c555da7833a2b3c595119dbce2ac158c09ecd7778353dc35d0f5105e784eab23'
+EG_LAUNCHER = 'tools/c22_rcm_offline_replay.sh'
+EG_LAUNCHER_SHA256 = 'f0ad4d1d967d39dcb7cdec017bd82004f90a9ccf4ef5255b4af1563e0dde0cc0'
 FORBIDDEN = ('PubMaster(', 'SubMaster(', 'sendcan', 'CANPacker', 'CarController(',
              'Panda(', 'Params(', 'CarController.update(', 'openpilotLongitudinalControl = True')
 FORBIDDEN_CALL_NAMES = frozenset(('PubMaster', 'SubMaster', 'Panda', 'Params',
                                   'CarController', 'CANPacker', 'exec', 'eval', '__import__'))
 FORBIDDEN_CALL_ATTRIBUTES = frozenset(('sendcan', 'can_send', 'set_safety_mode',
-                                       'setSafetyMode', 'transmit'))
+                                       'setSafetyMode', 'transmit', 'PubMaster', 'SubMaster',
+                                       'Panda', 'Params', 'CANPacker', 'CarController'))
 
 
 def admit_changed_paths(names: Iterable[str]) -> None:
@@ -69,7 +79,7 @@ def check_physical_inventory(package_dir: Path) -> None:
   """
   if not package_dir.is_dir() or package_dir.is_symlink():
     raise RuntimeError('offline C22 package directory absent or symlinked')
-  expected = {Path(name).name for name in REVIEWED_FILES}
+  expected = {Path(name).name for name in ORIGINAL_FILES}
   found = set()
   for entry in package_dir.iterdir():
     if entry.is_symlink() or not entry.is_file():
@@ -77,6 +87,24 @@ def check_physical_inventory(package_dir: Path) -> None:
     found.add(entry.name)
   if found != expected:
     raise RuntimeError(f'physical offline file inventory changed: extra={sorted(found-expected)}, missing={sorted(expected-found)}')
+
+
+def check_eg_inventory(root: Path) -> None:
+  """Reject shadow modules and ignored E-G artifacts before native imports."""
+  by_parent: dict[Path, set[str]] = {}
+  for name in EG_FILES:
+    p = root / name
+    if not p.is_file() or p.is_symlink():
+      raise RuntimeError(f'missing or symlinked reviewed E-G file: {name}')
+    by_parent.setdefault(p.parent, set()).add(p.name)
+  for parent, expected in by_parent.items():
+    found = {p.name for p in parent.iterdir() if p.name.startswith('c22_rcm_') or
+             p.name.startswith('.c22_rcm_') or p.suffix in ('.so', '.pyc')}
+    if found != expected:
+      raise RuntimeError(f'unreviewed E-G physical file: extra={sorted(found-expected)}, missing={sorted(expected-found)}')
+    cache = parent / '__pycache__'
+    if cache.exists() and any(p.name.startswith('c22_rcm_') for p in cache.iterdir()):
+      raise RuntimeError('E-G bytecode cache is forbidden')
 
 
 def check(root: Path) -> None:
@@ -92,6 +120,7 @@ def check(root: Path) -> None:
   changed.update(git('ls-files', '--others', '--exclude-standard').splitlines())
   admit_changed_paths(changed)
   check_physical_inventory(root / PACKAGE)
+  check_eg_inventory(root)
   for name in sorted(REVIEWED_FILES):
     p = root / name
     if not p.is_file() or p.is_symlink():
@@ -103,3 +132,5 @@ def check(root: Path) -> None:
         if any(token in p.read_text() for token in FORBIDDEN):
           raise RuntimeError(f'forbidden API in {name}')
   check_launcher(root / LAUNCHER)
+  if hashlib.sha256((root / EG_LAUNCHER).read_bytes()).hexdigest() != EG_LAUNCHER_SHA256:
+    raise RuntimeError('E-G offline launcher has not been reviewed')

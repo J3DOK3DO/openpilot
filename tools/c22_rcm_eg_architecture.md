@@ -1,0 +1,21 @@
+# C22 E-G manual offline replay checkpoint
+
+**State:** hypothetical, non-actuating calculations only. Active full longitudinal B2 remains **NO_GO**. No physical device results, measured stock ACC parity, or stop-sign accuracy are claimed.
+
+The only entry point is `tools/c22_rcm_offline_replay.sh`, launched manually with exactly one of `--offline-replay /absolute/local/file.jsonl` or `--synthetic highway_free_flow`, plus `--output /home/jdkd/C22_RCM_E_M_EVIDENCE_20261129/new-file.json`. `--native` requests the actual StarPilot `LongitudinalPlanner.update`, native ACADOS `LongitudinalMpc.solve`, and `LongControl.update` calculation chain through the frozen C22 simulator. Without `--native`, results are labeled `HOST_CONTRACT_ONLY` and contain no solver or acceleration claim. The CLI creates only the new output file in the external evidence directory. It refuses `/data/openpilot` and detected Comma data paths, writes no Params, and uses an isolated temporary `PARAMS_ROOT` for each run. The launcher checks the physical files before the Python import; the source gate repeats the check and admits only four exact E-G source paths in addition to the original ten-file simulator catalog. The original native launcher remains unchanged and SHA-pinned.
+
+## Replay input
+
+This is a **sanitized Cereal-like projection**, not a raw rlog parser. A `.json` file holds one object or an array; `.jsonl` holds one object per nonblank line. Each object has exactly `schema`, `source`, `capture_id`, `snapshot_ns`, `units`, `safety`, and `services`. `schema` is `c22.rcm.snapshot.v1`; `source` is `sanitized_offline_capture`; `capture_id` is one stable 1–64 character ASCII alphanumeric, underscore, or dash identifier. `units` is exactly:
+
+```json
+{"time":"monotonic_ns","speed":"m/s","acceleration":"m/s^2","distance":"m","angle":"rad","steering":"deg","cruise":"km/h"}
+```
+
+`safety` has exactly `stockAeb` and `stockFcw` boolean labels. Every service has exactly `timestamp_ns` (positive integer), `valid` (boolean), `alive` (boolean), and `payload`. All seven services are required: `modelV2`, `radarState`, `carState`, `controlsState`, `selfdriveState`, `carControl`, `vehicleParameters`. The exact payload fields and types are defined by `c22_rcm_evaluator.py` and exercised by `c22_rcm_evaluator_test.py`. Only the admitted scalar projection is copied into freshly constructed in-memory Cereal messages. Extra fields, duplicate JSON keys, nonfinite/out-of-range values, unit changes, inconsistent capture identifiers, nonincreasing snapshot times, files above 2 MB, and runs above 256 cycles fail before calculation. Service staleness, service invalidity, CAN invalidity, driver pedals, AEB/FCW labels, disengagement, and solver errors produce null acceleration vetoes. Recovery needs a new valid confirmation sample; old acceleration is never reused.
+
+For replay the `carControl.enabled` and `longActive` fields are admission labels only. The calculation harness sets these fields true in its newly allocated synthetic bus after admission. They never represent actual Honda authority. The native planner uses its own in-memory synthetic CarParams with mathematical longitudinal fields enabled; real Honda CarParams and factory ACC remain unchanged. The `stopDistance_m` field is a label only, not a validated stop-distance input. The file's AEB/FCW labels are trusted as input; absence of a label cannot prove absence of a real hazard.
+
+## Boundary and limitations
+
+No live IPC bridge, service registration, background process, publisher, CAN packer, Panda transmit, device installation, or vehicle command path is part of E-G. Native calculations do not run plannerd publishing, controlsd qualification, card, or Honda controller paths. The native solve observer records the actual return status before an MPC reset can clear it. An injected solver failure is vetoed. The output records exact frozen C21 and C22 SHAs and the current source SHA, source label, status, veto reasons, and hypothetical numeric telemetry when native calculation succeeds. Wall-clock solve time is omitted from E-G output because it varies by machine and run. Further H-J product build and any live data bridge require separate hardware/bench gates.
