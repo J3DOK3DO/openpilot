@@ -230,7 +230,7 @@ class ReceiptAndGateTests(unittest.TestCase):
         self.assertEqual(python_mpc.verify_receipt()['status'], 'REJECTED')
     self.assertEqual(python_mpc.OUTPUT.read_bytes(), before)
 
-  def test_gate_remains_no_go_on_success_and_tamper(self):
+  def test_historical_r19_gate_blocks_c21_lineage_and_tamper(self):
     if not python_mpc.OUTPUT.is_file() or not software_faults.EXTERNAL.is_file():
       self.skipTest('external software evidence absent')
     actual_git = r19_campaign_gate._git
@@ -242,14 +242,15 @@ class ReceiptAndGateTests(unittest.TestCase):
       return actual_git(repo, *args)
     self.assertEqual(subprocess.run(['git', '-C', str(r19_campaign_gate.RESEARCH), 'merge-base',
                       '--is-ancestor', '4793b44feb814ec32c785468d8abfdba7a4e1bc1', 'HEAD'],
-                      check=False).returncode, 0)
+                      check=False).returncode, 1)
     with patch.object(r19_campaign_gate, '_git', side_effect=committed_git), \
          patch.object(r19_campaign_gate, 'source_audit', return_value={'status': 'PASS', 'findings': []}):
-      good = r19_campaign_gate.evaluate()
-    self.assertEqual(good['status'], 'R19_OFFLINE_RESEARCH_CANDIDATE_PENDING_INDEPENDENT_REVIEW')
-    self.assertEqual(good['road_use'], 'NO_GO')
-    self.assertEqual(good['active_alpha_long'], 'NO_GO')
-    self.assertEqual(good['hardware_gates']['verification'], 'UNVERIFIED')
+      baseline = r19_campaign_gate.evaluate()
+    self.assertEqual(baseline['status'], 'R19_BLOCKED_SOFTWARE_EVIDENCE')
+    self.assertIn('research starting commit is not an ancestor of HEAD', baseline['reasons'])
+    self.assertEqual(baseline['road_use'], 'NO_GO')
+    self.assertEqual(baseline['active_alpha_long'], 'NO_GO')
+    self.assertEqual(baseline['hardware_gates']['verification'], 'UNVERIFIED')
     with patch.object(r19_campaign_gate, '_git', side_effect=committed_git), \
          patch.object(r19_campaign_gate, 'source_audit', return_value={'status': 'PASS', 'findings': []}):
       with patch.object(r19_campaign_gate, 'FAULT_RECEIPT', Path('/missing/c20/faults.json')):

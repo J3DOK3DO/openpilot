@@ -1,4 +1,4 @@
-"""Deterministic C20 dual-path source/build gate; never authorizes actuation."""
+"""Deterministic C21 testing-base source/build gate; never authorizes actuation."""
 from __future__ import annotations
 
 import argparse
@@ -10,26 +10,93 @@ import subprocess
 from .native_preflight import elf_machine, qualify
 from .r25_model_assets import MODEL_COMPONENTS
 
-START = '519a981b72fc0ba1bf0a029904628990086b9f37'
+START = '65bf82f608834095e1787c8f3e0c56753ee19235'
 C19 = Path('/home/jdkd/accord11g_c19_stable_c82_minimal_release_20261124')
 C19_SHA = 'a32dcc0a6e62a4e2a15d9ac4425424e598313c98'
 SHADOW = Path('openpilot/starpilot/longitudinal/c20_shadow.py')
 SMOKE = Path('openpilot/starpilot/longitudinal/c20_shadow_smoke.py')
+# Exact testing-base migration scope. Do not derive this from the live diff.
 ALLOWED = {
-  str(SHADOW),
-  str(SMOKE),
-  'tools/c20_accord11g_long_shadow/r25_gate.py',
-  'tools/c20_accord11g_long_shadow/r25_package.py',
-  'tools/c20_accord11g_long_shadow/r25_model_assets.py',
+  'opendbc_repo/opendbc/car/car_helpers.py',
+  'opendbc_repo/opendbc/car/honda/accord_mvl_stock.py',
+  'opendbc_repo/opendbc/car/honda/discovery.py',
+  'opendbc_repo/opendbc/car/honda/tests/test_accord11g_discovery_c18.py',
+  'opendbc_repo/opendbc/car/honda/tests/test_accord11g_hybrid_c18.py',
+  'opendbc_repo/opendbc/car/honda/tests/test_accord_mvl_interrupt_c18.py',
+  'opendbc_repo/opendbc/car/honda/tests/test_accord_mvl_stock.py',
+  'opendbc_repo/opendbc/car/honda/tests/testdata/accord11g_startup_discovery.json',
+  'opendbc_repo/opendbc/safety/modes/honda_stock_aol.h',
+  'opendbc_repo/opendbc/safety/tests/libsafety/safety.c',
+  'opendbc_repo/opendbc/safety/tests/test_honda_stock_aol.py',
+  'openpilot/starpilot/aol/tests/test_accord11g_c82_lkas_hardening.py',
+  'openpilot/starpilot/aol/tests/test_honda_canfd_lifecycle.py',
+  'openpilot/starpilot/aol/tests/test_honda_recovery_lifecycle.py',
+  'openpilot/starpilot/car/honda/aol.py',
+  'openpilot/starpilot/car/honda/stock_intent.py',
+  'openpilot/starpilot/longitudinal/c20_shadow.py',
+  'openpilot/starpilot/longitudinal/c20_shadow_smoke.py',
+  'prebuilt',
+  'prebuilt.json',
+  'tools/c20_accord11g_long_shadow/C20_CAMPAIGN_REPORT.md',
+  'tools/c20_accord11g_long_shadow/README.md',
+  'tools/c20_accord11g_long_shadow/__init__.py',
+  'tools/c20_accord11g_long_shadow/admission.py',
+  'tools/c20_accord11g_long_shadow/bundle.py',
+  'tools/c20_accord11g_long_shadow/campaign_gate.py',
+  'tools/c20_accord11g_long_shadow/docs/R10-R12_COMBINED_REPORT.md',
+  'tools/c20_accord11g_long_shadow/docs/R13_RELEASE_PREP.md',
+  'tools/c20_accord11g_long_shadow/docs/R14_SOFTWARE_ONLY_REPORT.md',
+  'tools/c20_accord11g_long_shadow/docs/R14_SOFTWARE_RELEASE_RECIPE.md',
+  'tools/c20_accord11g_long_shadow/docs/R15_R19_COMBINED_REPORT.md',
+  'tools/c20_accord11g_long_shadow/docs/R19_RELEASE_RECIPE.md',
   'tools/c20_accord11g_long_shadow/docs/R20_R25_COMBINED_REPORT.md',
   'tools/c20_accord11g_long_shadow/docs/R25_INSTALLATION_RECIPE.md',
   'tools/c20_accord11g_long_shadow/docs/R25_OFFLINE_CANDIDATE_MANIFEST.json',
-  'tools/ci/tests/test_r25.py',
+  'tools/c20_accord11g_long_shadow/docs/R9_CAMPAIGN_REPORT.md',
+  'tools/c20_accord11g_long_shadow/docs/evidence_inventory.md',
+  'tools/c20_accord11g_long_shadow/docs/r8_evidence_and_decision.md',
+  'tools/c20_accord11g_long_shadow/docs/r9_walkthrough.md',
+  'tools/c20_accord11g_long_shadow/docs/release_recipe.md',
+  'tools/c20_accord11g_long_shadow/docs/risk_acceptance.md',
+  'tools/c20_accord11g_long_shadow/fixtures/example_manifest.json',
+  'tools/c20_accord11g_long_shadow/fixtures/native_cycle_schema.json',
+  'tools/c20_accord11g_long_shadow/fixtures/r10_platform_receipt.json',
+  'tools/c20_accord11g_long_shadow/fixtures/r10_r12_synthetic_capture.json',
+  'tools/c20_accord11g_long_shadow/fixtures/r10_r12_synthetic_manifest.json',
+  'tools/c20_accord11g_long_shadow/fixtures/r9_decoded_summary.json',
+  'tools/c20_accord11g_long_shadow/fixtures/synthetic_trace.json',
+  'tools/c20_accord11g_long_shadow/historical_attribution.py',
+  'tools/c20_accord11g_long_shadow/historical_audit.py',
+  'tools/c20_accord11g_long_shadow/inventory.py',
+  'tools/c20_accord11g_long_shadow/native_gap.py',
+  'tools/c20_accord11g_long_shadow/native_host.py',
+  'tools/c20_accord11g_long_shadow/native_preflight.py',
+  'tools/c20_accord11g_long_shadow/native_python_build.py',
+  'tools/c20_accord11g_long_shadow/platform_receipt.py',
+  'tools/c20_accord11g_long_shadow/policies.py',
+  'tools/c20_accord11g_long_shadow/python_mpc.py',
+  'tools/c20_accord11g_long_shadow/r19_campaign_gate.py',
+  'tools/c20_accord11g_long_shadow/r25_gate.py',
+  'tools/c20_accord11g_long_shadow/r25_model_assets.py',
+  'tools/c20_accord11g_long_shadow/r25_package.py',
+  'tools/c20_accord11g_long_shadow/rawlog_census.py',
+  'tools/c20_accord11g_long_shadow/release_gate.py',
+  'tools/c20_accord11g_long_shadow/replay.py',
+  'tools/c20_accord11g_long_shadow/scenarios.py',
+  'tools/c20_accord11g_long_shadow/shadow_advisory.py',
+  'tools/c20_accord11g_long_shadow/software_faults.py',
+  'tools/c20_accord11g_long_shadow/telemetry_gate.py',
   'tools/c20_accord11g_long_shadow/tests/test_campaign.py',
+  'tools/c20_accord11g_long_shadow/tests/test_r10_r13.py',
   'tools/c20_accord11g_long_shadow/tests/test_r14.py',
   'tools/c20_accord11g_long_shadow/tests/test_r15_r19.py',
-  'prebuilt', 'prebuilt.json',
+  'tools/c20_accord11g_long_shadow/tests/test_r8.py',
+  'tools/c20_accord11g_long_shadow/tests/test_r9.py',
+  'tools/c20_accord11g_long_shadow/tests/test_research.py',
+  'tools/c20_accord11g_long_shadow/tests/test_review_remediation.py',
+  'tools/ci/tests/test_r25.py',
 }
+
 FORBIDDEN = {'PubMaster', 'pub_sock', 'send', 'sendall', 'transmit', 'can_send', 'Panda',
              'CarController', 'carcontroller', 'carControl', 'set_safety_mode', 'setSafetyMode',
              'Params', 'put', 'put_bool'}
@@ -111,7 +178,7 @@ def evaluate(repo: Path) -> dict:
   # A historical log or x86 receipt cannot make any current acceptance gate pass.
   source_ok = not reasons and not dirty
   return {
-    'schema_version': 1, 'goal': 'C20 R25 Dual-Path Longitudinal Integration & Installation Candidate',
+    'schema_version': 1, 'goal': 'C21 R1–R6 testing-base stock ACC and manual shadow integration',
     'starting_commit': START, 'head': head, 'git': 'PENDING_COMMIT' if dirty else 'CLEAN',
     'source_audit': 'PASS' if not findings else 'FAIL', 'reasons': reasons,
     'PATH_A_INSTALL_SOFTWARE': 'BLOCKED_PRODUCT_BUILD_AND_INSTALLER',

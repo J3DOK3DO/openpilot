@@ -1,4 +1,4 @@
-"""Verify the exact shipped C19/C20 chunked model files without materializing them.
+"""Verify the exact shipped C21 testing-base chunked model files without materializing them.
 
 This is an offline integrity preflight, NOT evidence of a QCOM build, inference,
 installer, vehicle compatibility, or model safety qualification.
@@ -14,7 +14,7 @@ from openpilot.starpilot.models.catalog import DEFAULT_SMALL_SHA256, DEFAULT_SMA
 
 MODELS = Path("openpilot/selfdrive/modeld/models")
 BUNDLED = (
-  ("cheddar_driving_tinygrad.pkl", 2, DEFAULT_SMALL_SHA256, DEFAULT_SMALL_SIZE),
+  ("ch3_driving_tinygrad.pkl", 2, DEFAULT_SMALL_SHA256, DEFAULT_SMALL_SIZE),
   ("dmonitoring_model_tinygrad.pkl", 1, "7f7198c63d2d9b0d015cc860fdd836db50a4b9a75ab5d56cffd4d4eee5eb7b97", 20768359),
 )
 

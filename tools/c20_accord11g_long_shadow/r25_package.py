@@ -18,7 +18,7 @@ ROOT = Path('openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/c_generated_c
 REQUIRED_ARM = (ROOT / 'acados_ocp_solver_pyx.so', ROOT / 'libacados.so',
                 ROOT / 'libacados_ocp_solver_long.so', ROOT / 'libblasfeo.so', ROOT / 'libhpipm.so',
                 ROOT / 'libqpOASES_e.so.3.1')
-REQUIRED_MODELS = MODEL_COMPONENTS  # Genuine shipped Cheddar/DM numbered chunks and integrity sidecars.
+REQUIRED_MODELS = MODEL_COMPONENTS  # Genuine shipped CH3/DM numbered chunks and integrity sidecars.
 
 
 def _digest(path: Path) -> str:
@@ -46,7 +46,7 @@ def candidate(repo: Path, build_receipt: Path | None = None) -> dict:
   gate = evaluate(repo)
   reasons = []
   if gate['git'] != 'CLEAN' or gate['head'] == START:
-    reasons.append('exact C20 implementation commit pending')
+    reasons.append('exact C21 implementation commit pending')
   if gate['source_audit'] != 'PASS' or gate['reasons']:
     reasons.append('source or provenance gate rejected')
   if not gate['exact_prebuilt_receipt']:

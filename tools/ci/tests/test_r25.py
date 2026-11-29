@@ -13,6 +13,7 @@ import numpy as np
 from openpilot.starpilot.longitudinal.c20_shadow import Shadow, admit
 from openpilot.starpilot.longitudinal.c20_shadow_smoke import run_synthetic_smoke
 from tools.c20_accord11g_long_shadow.r25_gate import command_path_audit, evaluate
+from tools.c20_accord11g_long_shadow import r25_gate
 from tools.c20_accord11g_long_shadow.r25_model_assets import BUNDLED, MODEL_COMPONENTS, verify_models, verify_one
 from tools.c20_accord11g_long_shadow.r25_package import candidate
 from tools.c20_accord11g_long_shadow.python_mpc import verify_receipt
@@ -236,6 +237,19 @@ class R25SyntheticIsolation(unittest.TestCase):
     self.assertEqual(gate['source_audit'], 'PASS')
     self.assertFalse(any('out-of-scope changed paths' in reason for reason in gate['reasons']))
     self.assertEqual(gate['PATH_B2_ACTIVE_LONGITUDINAL'], 'NO_GO')
+    self.assertFalse(gate['installable'])
+
+  def test_c21_scope_rejects_unlisted_manager_change(self):
+    repo = Path(__file__).resolve().parents[3]
+    real_git = r25_gate._git
+    def unlisted_change(root, *args):
+      if args == ('status', '--porcelain', '--untracked-files=all'):
+        return '?? openpilot/system/manager/process_config.py'
+      return real_git(root, *args)
+    with patch.object(r25_gate, '_git', side_effect=unlisted_change):
+      gate = evaluate(repo)
+    self.assertTrue(any('out-of-scope changed paths: openpilot/system/manager/process_config.py' in reason
+                        for reason in gate['reasons']))
     self.assertFalse(gate['installable'])
 
   def test_r19_genuine_x86_receipt_remains_historical(self):
