@@ -10,6 +10,7 @@ import time
 import capnp
 from openpilot.cereal import messaging, log
 from opendbc.car.ford.radar_interface import RAW_RADAR_TRACK_ID_BASE, raw_radar_enabled, raw_radar_lead_enabled
+from opendbc.car.honda.canfd_objects import OBJECT_TRACK_ID_BASE
 from opendbc.car.structs import car
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.params import Params
@@ -439,7 +440,7 @@ class RadarD:
     elif self.tesla_preap is not None:
       self.tesla_preap.update_tracks(sm, rr, self)
     else:
-      ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel] for pt in rr.points}
+      ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel] for pt in rr.points if pt.trackId < OBJECT_TRACK_ID_BASE}
       if self.ford_raw_radar:
         if self.ford_raw_lead:
           self._update_tracks(self.raw_tracks, {ids: rpt for ids, rpt in ar_pts.items() if ids >= RAW_RADAR_TRACK_ID_BASE})

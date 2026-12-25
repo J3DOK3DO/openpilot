@@ -20,6 +20,7 @@ from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.personality_accel_boost import PersonalityAccelBoost
 from openpilot.starpilot.longitudinal.encouragement import BOOST_RATE, Encouragement
+from openpilot.starpilot.longitudinal.early_slowing import EarlySlowing, path_objects, supported as early_slowing_supported
 from openpilot.starpilot.longitudinal.traffic_coast import TrafficCoast, supported as traffic_coast_supported
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import (LongitudinalMpc, LongitudinalPlanSource, get_T_FOLLOW, get_jerk_factor,
@@ -200,6 +201,7 @@ class LongitudinalPlanner:
     self.vehicle_cost_owner = planner_cost_owner(CP)
     self.lead_takeoff = LeadTakeoff()
     self.traffic_coast = TrafficCoast(self.dt) if traffic_coast_supported(CP) else None
+    self.early_slowing = EarlySlowing(self.dt) if early_slowing_supported(CP) else None
     self.button_cruise = highlander_cruise_owner(CP, dt)
     self.vehicle_far_follow = far_follow_owner(CP, dt)
     self.vision_stop_buffer = vision_stop_owner(CP)
@@ -742,6 +744,16 @@ class LongitudinalPlanner:
         v_ego=float(v_ego), mpc_target=float(output_a_target_mpc),
         model_target=float(output_a_target_e2e) if e2e_active else None,
         cruise_target=float(self.a_cruise))
+    if self.early_slowing is not None:
+      model_lead = next(iter(sm['modelV2'].leadsV3), None)
+      known = model_lead is not None and len(model_lead.v) > 0
+      output_a_target = self.early_slowing.update(
+        float(output_a_target),
+        active=bool(profile_eligible and not reset_state and not cs.gasPressed and not cs.brakePressed and
+                    not cs.leftBlinker and not cs.rightBlinker and
+                    getattr(sm, 'alive', {}).get('modelV2', False) and getattr(sm, 'valid', {}).get('modelV2', False)),
+        lead_present=bool(has_lead), prob=float(model_lead.prob) if known else 0., v_lead=float(model_lead.v[0]) if known else 0.,
+        v_ego=float(v_ego), objects=path_objects(sm))
     if self.ford_stop_approach is not None:
       output_a_target, self.output_should_stop = self.ford_stop_approach.sample(
         sm, now_ns=sample_now_ns, drive_id=drive_id, target=float(output_a_target),
