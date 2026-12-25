@@ -37,6 +37,7 @@ from openpilot.starpilot.spot_monitor.preferences import read_preferences as rea
 from openpilot.starpilot.spot_monitor.warning_source import SpotWarningSource
 from openpilot.starpilot.speed_limits.vision.observation import clock_pair_ns
 from openpilot.starpilot.audio.departure_alert import ALERT_TYPES as DEPARTURE_ALERTS, DepartureAlertDelivery, protect_safety_alerts
+from openpilot.starpilot.audio.early_warning import ALERT_TYPE as EARLY_WARNING, EarlyWarningDelivery
 from openpilot.starpilot.audio.speed_control_notice import ALERT_TYPE as SPEED_CONTROL_NOTICE, SpeedControlNotice
 from openpilot.starpilot.car.gm.radar_recovery import EVENT_TYPE as RADAR_RECOVERY_EVENT, RecoveryNotification
 from openpilot.starpilot.bookmark_state import BookmarkCheckpoint
@@ -1552,6 +1553,13 @@ class SelfdriveD:
       alerts.append(notice)
     else:
       self.AM.alerts.pop(SPEED_CONTROL_NOTICE, None)
+    if not hasattr(self, 'early_warning'):
+      self.early_warning = EarlyWarningDelivery()
+    early_warning = self.early_warning.sample(self.sm, CS, enabled=self.enabled, now_ns=now_ns)
+    if early_warning is not None:
+      alerts.append(early_warning)
+    else:
+      self.AM.alerts.pop(EARLY_WARNING, None)
     if getattr(self, 'jetlink_link_lost', False):
       alerts.append(jetlink_lost_alert())
     if (self.CP.brand == 'ford' or getattr(self, 'hkg_angle_steering', False)) and CS.steeringPressed:

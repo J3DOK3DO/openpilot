@@ -20,6 +20,7 @@ from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.personality_accel_boost import PersonalityAccelBoost
 from openpilot.starpilot.longitudinal.encouragement import BOOST_RATE, Encouragement
+from openpilot.starpilot.audio.early_warning import EarlyWarningSource
 from openpilot.starpilot.longitudinal.early_slowing import EarlySlowing, path_objects, supported as early_slowing_supported
 from openpilot.starpilot.longitudinal.traffic_coast import TrafficCoast, supported as traffic_coast_supported
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
@@ -202,6 +203,7 @@ class LongitudinalPlanner:
     self.lead_takeoff = LeadTakeoff()
     self.traffic_coast = TrafficCoast(self.dt) if traffic_coast_supported(CP) else None
     self.early_slowing = EarlySlowing(self.dt) if early_slowing_supported(CP) else None
+    self.early_warning = EarlyWarningSource()
     self.button_cruise = highlander_cruise_owner(CP, dt)
     self.vehicle_far_follow = far_follow_owner(CP, dt)
     self.vision_stop_buffer = vision_stop_owner(CP)
@@ -807,6 +809,9 @@ class LongitudinalPlanner:
     hold.forceStopEpisodeMonoTime = self.force_stop_plan.episode_ns
     pm.send('longitudinalPlan', plan_send)
     hold.departureAlertKind, hold.departureAlertMonoTime = self.departure_notifications.sample(sm, self.CP, self)
+    if self.early_slowing is not None and not hold.departureAlertKind:
+      hold.departureAlertKind, hold.departureAlertMonoTime = self.early_warning.sample(
+        self.early_slowing.warning, int(longitudinalPlan.modelMonoTime))
     hold.extraBoostMps2 = float(self.extra_boost_mps2)
     pm.send('starpilotLongitudinalPlan', companion)
 

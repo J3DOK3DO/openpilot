@@ -5,6 +5,7 @@ only as the driver has to brake. Two earlier signs are used here: the car's own 
 which picks up slow traffic from about 150 m but also reports cars that are no obstacle, and the model's own
 weak suspicion. Either one alone only eases off (EASE_ACCEL, MAX_ALONE seconds); FIRM_ACCEL needs both.
 This can only lower the planner's request, never raise it. A confirmed car stays with the planner.
+`warning` asks for the driver's attention (audio/early_warning.py) once a sign has lasted, or both agree.
 """
 import math
 from collections.abc import Iterable
@@ -35,6 +36,7 @@ OBJECT_ONSET = 0.15
 RELEASE = 0.5
 MAX_ALONE = 4.0
 REARM = 5.0
+WARN_AFTER = 0.5  # most false signs are shorter
 LEAD_GONE = 1.0  # a car that just left our lane fades through the same weak range
 
 
@@ -65,7 +67,7 @@ class EarlySlowing:
     self.reset()
 
   def reset(self) -> None:
-    self.slowing = False
+    self.slowing = self.warning = False
     self.limit: float | None = None  # acceleration ceiling while easing in or out
     self.goal = 0.0
     self.camera_seen = self.object_seen = self.missing = self.alone = self.rearm = self.lead_gone = 0.0
@@ -98,9 +100,10 @@ class EarlySlowing:
       self.missing = 0.0 if goal < 0.0 else self.missing + dt
       self.alone = 0.0 if camera and need else self.alone + dt
       if self.missing >= RELEASE or self.alone >= MAX_ALONE:
-        self.slowing, self.rearm = False, REARM
+        self.slowing, self.warning, self.rearm = False, False, REARM
       elif goal < 0.0:
         self.goal = goal
+        self.warning |= bool(camera and need) or max(self.camera_seen, self.object_seen) >= WARN_AFTER - dt / 2
 
     if self.limit is None:
       return target
