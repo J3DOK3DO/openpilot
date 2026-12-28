@@ -11,7 +11,8 @@ A new track starts with a wrong speed for about half a second, so a track is rep
 has followed a straight line for MIN_AGE, and with the smaller of the two closing speeds.
 
 The tracks are published in radarTracks with ids from OBJECT_TRACK_ID_BASE up. They include cars that are no
-obstacle, so radard and the driving models leave that id range out; only early_slowing.py uses it.
+obstacle, so radard's normal matching and the driving models leave that id range out; only
+openpilot's canfd_lead.py uses it.
 """
 import math
 from collections import deque

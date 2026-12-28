@@ -20,7 +20,7 @@ class RadarInterface(RadarInterfaceBase):
     self.radar_wrong_config = False
     self.radar_off_can = CP.radarUnavailable
     self.bosch_a = None
-    # CAN FD with openpilot longitudinal: no radar leads, but the car's own object list for early slowing
+    # CAN FD with openpilot longitudinal: no radar leads, but the car's own object list for canfd_lead.py
     self.objects = (ObjectReader(CanBus(CP).radar) if CP.flags & HondaFlags.BOSCH_CANFD and
                     CP.openpilotLongitudinalControl else None)
     self.v_ego = None   # set by card before each update; the Bosch-A decoder's reversing-coast bound reads it
