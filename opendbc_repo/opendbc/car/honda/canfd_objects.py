@@ -1,12 +1,15 @@
 """Honda Accord 11G (Bosch CAN FD): the car's own list of tracked vehicles, on bus 1.
 
 16 slots at 0x062..0x080 (even addresses), 64 bytes, 15 Hz. The list keeps coming while openpilot longitudinal has
-silenced the radar's ACC messages. Layout found by eyezenheim2/openpilot (honda_objectd.py); the speed scale here
-is fitted to how fast the reported distance changes (r = 0.99 over 700 samples):
+silenced the radar's ACC messages. Layout found by eyezenheim2/openpilot (honda_objectd.py). The scales are measured
+against wheel speed on standing objects (20.0 distance and 10.0 speed counts per m and m/s once wheel speed is
+corrected to GPS), and one speed count is two distance counts per second at every range:
+  byte 2       sweep counter, the same in all 16 slots of a sweep
   byte 4       object id, stable for the life of a track
-  bytes 6-7    low 12 bits: distance, 0.053 m; top 4 bits: status, 1 = normal track
+  bytes 6-7    low 12 bits: distance, 0.05 m; top 4 bits: status, 1 = normal track
   bytes 8-9    lateral, 0.01 m around 0x6000, left positive
-  bytes 10-11  relative speed, 0.11 m/s around 0x600
+  bytes 10-11  relative speed, 0.1 m/s around 0x604
+The slots of a sweep do not arrive in address order, so a sweep is complete when all 16 are there.
 A new track starts with a wrong speed for about half a second, so a track is reported only once its distance
 has followed a straight line for MIN_AGE, and with the smaller of the two closing speeds.
 
@@ -21,9 +24,9 @@ from statistics import median
 
 OBJECT_TRACK_ID_BASE = 1 << 32
 OBJECT_ADDRS = frozenset(range(0x062, 0x082, 2))
-LAST_ADDR = 0x080  # closes a sweep
-DIST_SCALE, LAT_SCALE, SPEED_SCALE = 0.053, 0.01, 0.11
-LAT_CENTER, SPEED_CENTER = 0x6000, 0x600
+SLOT_LENGTH = 64
+DIST_SCALE, LAT_SCALE, SPEED_SCALE = 0.05, 0.01, 0.1
+LAT_CENTER, SPEED_CENTER = 0x6000, 0x604
 NORMAL = 1
 
 MIN_AGE = 0.5  # s
@@ -93,18 +96,25 @@ class ObjectTracker:
 
 
 class ObjectReader:
-  """Collects the slots from raw CAN packets into sweeps."""
+  """Collects the slots from raw CAN packets into sweeps. A sweep with a missing slot is dropped, never half used."""
   def __init__(self, bus: int):
     self.bus = bus
+    self.counter = -1
+    self.start = 0.0
     self.slots: dict[int, tuple | None] = {}
     self.tracker = ObjectTracker()
 
   def update(self, can_packets) -> None:
-    for t, frames in can_packets:
+    for nanos, frames in can_packets:
+      t = nanos * 1e-9
       for frame in frames:
-        address = frame[0]
-        if address in OBJECT_ADDRS and frame[2] == self.bus:
-          self.slots[address] = decode(frame[1])
-          if address == LAST_ADDR:
-            self.tracker.sweep(t * 1e-9, self.slots.values())
-            self.slots = {}
+        address, dat = frame[0], frame[1]
+        if address not in OBJECT_ADDRS or frame[2] != self.bus or len(dat) != SLOT_LENGTH:
+          continue
+        # the counter repeats every 17 s, so an old half sweep must not be completed by a new one
+        if dat[2] != self.counter or address in self.slots or not 0.0 <= t - self.start <= MAX_GAP:
+          self.counter, self.start, self.slots = dat[2], t, {}
+        self.slots[address] = decode(dat)
+        if len(self.slots) == len(OBJECT_ADDRS):
+          self.tracker.sweep(t, self.slots.values())
+          self.slots = {}

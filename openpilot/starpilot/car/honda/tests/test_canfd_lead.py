@@ -54,6 +54,17 @@ def test_a_slower_or_other_camera_lead_is_left_alone(lead):
   assert run(CanfdLeadPolicy(), HOLD_FRAMES * 2, lead=lead) == [None] * (HOLD_FRAMES * 2)
 
 
+@pytest.mark.parametrize('distance, same', [(114.0, True), (122.0, True), (126.0, False), (62.0, True), (59.0, False)])
+def test_camera_reading_far_cars_too_far_is_still_the_same_car(distance, same):
+  # recorded: camera 114 m, object list 86 m, one car
+  policy = CanfdLeadPolicy()
+  for _ in range(HOLD_FRAMES + 1):
+    lead = policy.lead(camera(distance=distance), V, [(1, 86.0, 0.0, -10.0)])
+  assert (lead is not None) == same
+  if same:
+    assert lead['dRel'] == min(distance, 86.0) and lead['vLead'] == pytest.approx(V - 10.0)
+
+
 @pytest.mark.parametrize('change', [
   {'offset': HALF_WIDTH + 0.1}, {'offset': -HALF_WIDTH - 0.1}, {'v_rel': 3.0}, {'v_rel': -V + 1.0}, {'v_ego': MIN_SPEED - 0.1},
   {'distance': MIN_DISTANCE - 1.0}, {'distance': float('nan')}, {'offset': float('nan')}, {'v_rel': float('nan')},

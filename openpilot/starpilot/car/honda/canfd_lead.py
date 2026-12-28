@@ -27,6 +27,7 @@ HOLD = 0.7  # s
 SETTLED = 2.0  # m/s; a car just picked up far ahead reads too slow at first and then speeds up
 MAX_STEP = 6.0  # m; the id was given to another vehicle
 MIN_CORRECTION = 0.5
+MATCH = 0.3  # of the larger distance; the camera reads far cars up to a third too far away
 
 
 def supported(cp) -> bool:
@@ -81,7 +82,8 @@ class CanfdLeadPolicy:
     if camera is None:
       return {'present': True, 'dRel': distance, 'yRel': 0.0, 'vRel': speed - v_ego, 'vLead': speed, 'vLeadK': speed,
               'aLeadK': 0.0, 'aLeadTau': 0.3, 'modelProb': 0.0, 'radar': False, 'radarTrackId': -1}
-    if abs(camera['dRel'] - distance) >= max(0.25 * distance, 5.0) or speed > camera['vLead'] - MIN_CORRECTION:
+    if (abs(camera['dRel'] - distance) >= max(MATCH * max(camera['dRel'], distance), 5.0) or
+        speed > camera['vLead'] - MIN_CORRECTION):
       return None
     return camera | {'dRel': min(camera['dRel'], distance), 'vRel': speed - v_ego, 'vLead': speed, 'vLeadK': speed,
                      'aLeadK': min(camera['aLeadK'], 0.0)}
