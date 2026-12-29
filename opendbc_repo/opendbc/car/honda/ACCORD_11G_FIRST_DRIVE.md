@@ -3,13 +3,20 @@
 What to check on an Accord 11G before relying on alpha long: the radar takeover, that the car returns to stock, the
 stops, Always On Lateral and the dash, plus logs for tuning.
 
-**Results so far (one car, 2023–2026 Accord 11G Hybrid, three drives on 2026-12-23/24):**
+**Results so far (one car, 2023–2026 Accord 11G Hybrid, drives from 2026-12-23 to 2026-12-29):**
 
-- **Stage 1:** the radar went silent ~0.1 s after the relay opened, and no takeover fault occurred.
-- **Stage 5, lanes:** confirmed from the logs.
-- **Stage 6:** confirmed on word 114.
-- **Still to do:** stage 2, stage 4's final-stop check, and stage 5's lead car.
-- **Stage 7:** a mostly-city drive, plus one hard slowdown at ~72 mph (−3.5 m/s² commanded, −3.4 to −3.6 m/s² achieved).
+- **Stage 1:** the radar went silent ~0.1 s after the relay opened, and no takeover fault has occurred on any start.
+- **Stage 2:** Honda ACC and the dash worked normally with the device unplugged, and on an 83-minute drive with alpha
+  long off. Collision mitigation braking was not tested.
+- **Stage 4:** 21 full stops on 2026-12-29 under openpilot speed control, with no driver braking in the last 3 s. The
+  final-stop check with a helper is still to do.
+- **Stage 5:** the lanes are confirmed from the logs, and the lead car shows on the dash.
+- **Stage 6:** confirmed on word 114. Braking while openpilot controlled the speed raised "Controls Mismatch" twice on
+  2026-12-29. That is fixed, but only two brake presses have tested the fix so far.
+- **Stage 7:** one hard slowdown at ~72 mph (−3.5 m/s² commanded, −3.4 to −3.6 m/s² achieved), and about 330 km of city
+  and highway on 2026-12-29 without a fault. The steadier following added after those drives is not driven yet.
+- **Still to do:** collision mitigation braking after going back to stock, stage 4's final-stop check, and any other car
+  than this one.
 
 Work through the stages in order. Don't start a stage until the one before it has passed. Stop as soon as an abort
 condition happens (see the end), and keep the route.
