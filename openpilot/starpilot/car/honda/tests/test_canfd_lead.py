@@ -7,11 +7,13 @@ from opendbc.car.honda.values import CAR, HondaFlags
 from openpilot.cereal import log, messaging
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA, RadarD
-from openpilot.starpilot.car.honda.canfd_lead import (FOLLOW_HOLD, FOLLOW_RAISE, HALF_WIDTH, HOLD, MIN_DISTANCE, MIN_SPEED, SETTLED, SWING_DISTANCE,
-                                                        CanfdLeadPolicy, supported)
+from openpilot.starpilot.car.honda.canfd_lead import (FOLLOW_HOLD, FOLLOW_RAISE, HALF_WIDTH, HINT_BRAKING, HINT_PROB, HINT_ROOM, HINT_SLOWER,
+                                                        HINT_TIME, HOLD, MIN_DISTANCE, MIN_SPEED, SETTLED, SWING_DISTANCE,
+                                                        CameraHint, CanfdLeadPolicy, braking_needed, supported)
 
 V = 30.0
 HOLD_FRAMES = round(HOLD / DT_MDL)
+HINT_FRAMES = round(HINT_TIME / DT_MDL)
 
 
 def cp(long=True, canfd=True):
@@ -204,6 +206,59 @@ class SM(dict):
     return True
 
 
+def test_without_a_hint_an_object_waits_until_it_needs_braking():
+  policy, closing = CanfdLeadPolicy(), 7.0
+  limit = HINT_ROOM + closing ** 2 / (2 * HINT_BRAKING)
+  distances = np.arange(110.0, 40.0, -closing * DT_MDL)
+  first = next(d for d in distances if policy.lead(None, V, [(1, float(d), 0.0, -closing)], hint=False))
+  assert first == pytest.approx(limit, abs=1.0)
+  assert braking_needed(limit, closing) == pytest.approx(HINT_BRAKING)
+  assert braking_needed(HINT_ROOM, closing) > 10.0 and braking_needed(50.0, -1.0) == 0.0
+
+
+def test_a_much_slower_car_never_waits_for_the_camera():
+  # an unlit tractor at night: the camera may see nothing until it is too late
+  out = [CanfdLeadPolicy() for _ in range(2)]
+  for i in range(HOLD_FRAMES + 3):
+    a, b = (p.lead(None, V, [(1, 140.0 - 20.0 * DT_MDL * i, 0.0, -20.0)], hint=h) for p, h in zip(out, (True, False), strict=True))
+    assert a == b
+  assert b is not None
+
+
+@pytest.mark.parametrize('lead', [camera(), camera(speed=V - 8.0), camera(distance=60.0)])
+def test_the_hint_only_matters_when_the_camera_has_no_lead(lead):
+  out = [CanfdLeadPolicy() for _ in range(2)]
+  for _ in range(HOLD_FRAMES + 3):
+    a, b = (p.lead(lead, V, [(1, 110.0, 0.0, -6.0)], hint=h) for p, h in zip(out, (True, False), strict=True))
+    assert a == b
+
+
+@pytest.mark.parametrize('prob, v_rel, expected', [
+  (0.0, 0.0, False), (HINT_PROB - 0.01, -HINT_SLOWER + 0.1, False), (HINT_PROB, 0.0, True), (0.0, -HINT_SLOWER, True),
+])
+def test_what_counts_as_a_hint(prob, v_rel, expected):
+  hint = CameraHint(DT_MDL)
+  for _ in range(HINT_FRAMES - 1):
+    hint.update(prob, v_rel)
+    assert hint.present  # not known yet
+  hint.update(prob, v_rel)
+  assert hint.present == expected
+
+
+def test_a_hint_lasts_and_bad_data_never_hides_an_object():
+  hint = CameraHint(DT_MDL)
+  hint.update(HINT_PROB, 0.0)
+  seen = []
+  for _ in range(HINT_FRAMES + 2):
+    hint.update(0.0, 0.0)
+    seen.append(hint.present)
+  assert seen == [True] * (HINT_FRAMES - 1) + [False] * 3
+  hint.update(0.0, -3 * HINT_SLOWER)
+  assert not hint.present  # one jumping speed is not a hint
+  hint.update(float('nan'), 0.0)
+  assert hint.present
+
+
 def scene(lead_prob, lead_speed=V, **car):
   model = messaging.new_message('modelV2').modelV2
   model.position.x, model.position.y = [0.0, 100.0, 200.0], [0.0, 0.0, 0.0]
@@ -237,6 +292,26 @@ def test_radard_hands_the_planner_the_right_speed(prob):
   assert lead.present and lead.vLead == pytest.approx(V - 6.0) and not lead.radar
   before = lead_one(scene(prob), enabled=False)
   assert before.present == (prob > 0.5) and (not before.present or before.vLead == pytest.approx(V))
+
+
+@pytest.mark.parametrize('prob, speed, expected', [(0.0, V, False), (0.1, V, True), (0.0, V - 6.0, True), (0.99, V, True)])
+def test_radard_ignores_an_object_the_camera_gives_no_sign_of(prob, speed, expected):
+  sm, radard = scene(prob, lead_speed=speed), RadarD(honda_canfd_lead=True)
+  for _ in range(HINT_FRAMES + HOLD_FRAMES):
+    radard.update(sm, sm['radarTracks'])
+  assert radard.radar_state is not None
+  assert radard.radar_state.leadOne.present == expected
+  assert radard.honda_canfd is not None
+  sm.alive = sm.alive | {'modelV2': False}
+  radard.honda_canfd.hint.observe(sm)
+  assert radard.honda_canfd.hint.present
+
+
+def test_the_hint_is_kept_up_to_date_during_a_lane_change():
+  sm, radard = scene(0.0, leftBlinker=True), RadarD(honda_canfd_lead=True)
+  for _ in range(HINT_FRAMES):
+    radard.update(sm, sm['radarTracks'])
+  assert radard.honda_canfd is not None and not radard.honda_canfd.hint.present
 
 
 def test_radard_smooths_both_leads_while_following():

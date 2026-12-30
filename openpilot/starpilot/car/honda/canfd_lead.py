@@ -4,8 +4,10 @@ There is no radar lead on this car, and at 100 m and more the camera model often
 are, or not at all. The planner then keeps the gas on and has to brake later. The car's object list
 (canfd_objects.py) has the right speed by then, but it also reports cars that are no obstacle. So an object counts
 only once it has stayed in our path for HOLD with a settled speed, and then it
-  - becomes the lead when the model has none, or
+  - becomes the lead when the model has none but hints at a slower car, or there is no more room to wait for a hint, or
   - lowers the speed of the model's lead when both are at the same distance.
+The hint is needed because the list sometimes shows a slower car on an empty road. For a real one the camera's chance of a
+car rises, or the speed it reads drops, well before it reports a lead.
 Far away the list's speed sometimes swings by 20 km/h and more within a second or two. No car gains speed that fast on
 the highway, so after such a jump the lowest readings are not believed: for SWING_TIME the highest recent one counts,
 unless the camera sees the car that slow too or it is closer than SWING_DISTANCE.
@@ -41,6 +43,11 @@ SWING_TIME = 3.0  # s
 SWING_DISTANCE = 60.0  # m; no such jumps were recorded closer than this
 CAMERA_AGREES = 2.0  # m/s
 MIN_CORRECTION = 0.5
+HINT_TIME = 1.0  # s
+HINT_PROB = 0.05  # with nothing in our path the camera stays below this 94 % of the time
+HINT_SLOWER = 5.0 / 3.6  # m/s
+HINT_BRAKING = 0.6  # m/s2; an object that needs this much counts without a hint
+HINT_ROOM = 20.0  # m left behind it
 FOLLOW_HOLD = 1.5  # s as the nearest object in our path
 FOLLOW_DISTANCE = 90.0  # m
 FOLLOW_RAISE = 2.5  # m/s
@@ -87,12 +94,43 @@ class SpeedTrack:
     return max(self.recent) if self.hold else speed
 
 
+class CameraHint:
+  """Whether the camera saw any sign of a slower car within HINT_TIME, also when it is too unsure to report a lead."""
+  def __init__(self, dt: float):
+    self.frames = max(round(HINT_TIME / dt), 1)
+    self.recent: deque[tuple[float, float]] = deque(maxlen=self.frames)
+
+  def observe(self, sm) -> None:
+    model = sm['modelV2']
+    if sm.alive['modelV2'] and sm.valid['modelV2'] and len(model.leadsV3) and len(model.velocity.x):
+      self.update(float(model.leadsV3[0].prob), float(model.leadsV3[0].v[0] - model.velocity.x[0]))
+    else:
+      self.recent.clear()
+
+  def update(self, prob: float, v_rel: float) -> None:
+    if math.isfinite(prob) and math.isfinite(v_rel):
+      self.recent.append((prob, v_rel))
+    else:
+      self.recent.clear()
+
+  @property
+  def present(self) -> bool:
+    if len(self.recent) < self.frames:
+      return True  # not known yet: the object counts, as it would without this check
+    return max(p for p, _ in self.recent) >= HINT_PROB or float(np.median([v for _, v in self.recent])) <= -HINT_SLOWER
+
+
+def braking_needed(distance: float, closing: float) -> float:
+  return closing ** 2 / (2.0 * max(distance - HINT_ROOM, 1.0)) if closing > 0.0 else 0.0
+
+
 class CanfdLeadPolicy:
   def __init__(self, dt: float = DT_MDL):
     self.dt = dt
     self.frames = max(round(HOLD / dt), 1)
     self.history: dict[int, deque[tuple[float, float]]] = {}
     self.speeds: dict[int, SpeedTrack] = {}
+    self.hint = CameraHint(dt)
     self.followed: tuple[int, float, float] | None = None  # id, distance, speed
     self.follow_time = 0.0
     self.raise_limit = 0.0
@@ -143,7 +181,8 @@ class CanfdLeadPolicy:
         best = distance, speed, steady[identifier] if distance >= SWING_DISTANCE else speed
     return best
 
-  def lead(self, camera: dict | None, v_ego: float, objects: Iterable[tuple[int, float, float, float]]) -> dict | None:
+  def lead(self, camera: dict | None, v_ego: float, objects: Iterable[tuple[int, float, float, float]],
+           hint: bool = True) -> dict | None:
     """The lead to use instead of the camera's (None: it has none); None to leave it as it is."""
     found = self.select(v_ego, objects)
     if found is None:
@@ -154,6 +193,8 @@ class CanfdLeadPolicy:
     if v_ego - speed < MIN_CLOSING:
       return None
     if camera is None:
+      if not hint and braking_needed(distance, v_ego - speed) < HINT_BRAKING:
+        return None
       return {'present': True, 'dRel': distance, 'yRel': 0.0, 'vRel': speed - v_ego, 'vLead': speed, 'vLeadK': speed,
               'aLeadK': 0.0, 'aLeadTau': 0.3, 'modelProb': 0.0, 'radar': False, 'radarTrackId': -1}
     if (abs(camera['dRel'] - distance) >= max(MATCH * max(camera['dRel'], distance), 5.0) or
@@ -196,13 +237,14 @@ class CanfdLeadPolicy:
     return camera | {'vRel': speed - v_ego, 'vLead': speed, 'vLeadK': speed}
 
   def update(self, sm, radar_state, v_ego: float) -> None:
+    self.hint.observe(sm)
     cs = sm['carState']
     if cs.leftBlinker or cs.rightBlinker:
       self.reset()
       return
     objects = path_objects(sm)
     one, two = (lead.to_dict() if lead.present else None for lead in (radar_state.leadOne, radar_state.leadTwo))
-    better = self.lead(one, v_ego, objects)
+    better = self.lead(one, v_ego, objects, self.hint.present)
     self.observe_follow(v_ego, objects)
     if better is None and one is not None:
       better = self.follow(one, v_ego)
