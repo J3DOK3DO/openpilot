@@ -27,6 +27,10 @@ zero reduction. Runtime must establish freshness and authority before a target
 can become a planner ceiling. Invalid or stale geometry is unavailable, not a
 straight road with an invented speed target.
 
+A vehicle can own part of this: a `ComfortShape` replaces the learned level, and
+`comfort_limit` caps it where the car's steering cannot hold what the driver
+taught it. Neither changes what is learned or saved.
+
 `TargetFilter` preserves the frozen 20 Hz seeding, filter, release and slew
 behavior. A gap longer than 0.2 seconds resets it; runtime must handle restart and
 clock discontinuity before reentry. Lowering driver cruise immediately caps the

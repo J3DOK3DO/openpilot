@@ -91,10 +91,13 @@ class Envelope:
   binding_distance_m: float
 
 
-def evaluate(profile: CurveProfile, comfort: LearnedCurve | ComfortShape, cruise_mps: float, *, weather_reduction: float = 0.0) -> Envelope:
+def evaluate(profile: CurveProfile, comfort: LearnedCurve | ComfortShape, cruise_mps: float, *, weather_reduction: float = 0.0,
+             comfort_limit: float = MAX_LATERAL_ACCEL) -> Envelope:
   """Approach envelope only. The caller must qualify freshness and ownership."""
   if not finite_number(cruise_mps) or cruise_mps <= 0 or not finite_number(weather_reduction) or not 0 <= weather_reduction <= 1:
     raise ValueError("invalid cruise or weather input")
+  if not finite_number(comfort_limit) or not 0 < comfort_limit <= MAX_LATERAL_ACCEL:
+    raise ValueError("invalid comfort limit")
   # Points the model plans to reach far above both the set and current speed are not on the road ahead.
   runaway = max(cruise_mps, profile.speeds[0]) + RUNAWAY_MARGIN if profile.speeds else math.inf
   result = Envelope(float(cruise_mps), 0.0)
@@ -106,7 +109,7 @@ def evaluate(profile: CurveProfile, comfort: LearnedCurve | ComfortShape, cruise
       magnitude *= 1.23
     magnitude = min(magnitude, MAX_CURVATURE)
     denominator = max(magnitude, 1e-4)
-    lateral = comfort.comfort(magnitude) * (1 - weather_reduction)
+    lateral = min(comfort.comfort(magnitude), comfort_limit) * (1 - weather_reduction)
     apex_speed = min(max(math.sqrt(lateral / denominator), MIN_SPEED), math.sqrt(MAX_LATERAL_ACCEL / denominator))
     allowed = math.sqrt(apex_speed**2 + (2 * APPROACH_DECEL) * distance)
     if allowed < result.speed_mps:

@@ -33,6 +33,7 @@ from openpilot.starpilot.navigation.intent import (NAVIGATION_BRAKE_MAGNITUDE, N
 from openpilot.starpilot.navigation.slowdown import DEFAULT_SLOWDOWN_PERCENT
 from openpilot.starpilot.car.tesla.preap_adaptive import startup_owner as preap_adaptive_owner
 from openpilot.starpilot.longitudinal.vehicle_policy import forecast_should_stop, planner_cost_owner, far_follow_owner
+from openpilot.starpilot.longitudinal.accord_11g_bends import bend_limits as accord_11g_bend_limits
 from openpilot.starpilot.longitudinal.cruise_ceiling import CruiseCeiling, CurveCeiling, select_cruise_ceiling, select_curve_ceiling
 from openpilot.starpilot.longitudinal.profile_runtime import (AppliedProfile, ProfileSmoother, ProfileTuning, SelectedProfileTuning,
                                                              TRAFFIC_CRUISE_BRAKE_MAGNITUDE)
@@ -168,6 +169,8 @@ class LongitudinalPlanner:
     self.accel_boost = AccelBoost()
     self.curve_speed = CurveSpeed(dt)
     self.gentle_curve_slowdown = True
+    accord_bends = accord_11g_bend_limits(CP)
+    self.curve_brake = abs(A_CRUISE_MIN) if accord_bends is None else accord_bends.brake
     self.personality_accel_boost = PersonalityAccelBoost(dt)
     self.personality_boost_scale = 1.0
     self.excess_personality_boost = 0.0
@@ -498,10 +501,9 @@ class LongitudinalPlanner:
       cruise_profile = None
     elif curve.effective_mps is not None and cruise_profile is not None:
       # Curve approach retains native braking when the saved cruise response is softer.
-      cruise_profile = replace(cruise_profile, cruise_brake_magnitude=max(cruise_profile.cruise_brake_magnitude,
-                                                                          abs(A_CRUISE_MIN)))
+      cruise_profile = replace(cruise_profile, cruise_brake_magnitude=max(cruise_profile.cruise_brake_magnitude, self.curve_brake))
     if curve.effective_mps is not None:
-      global_floor = min(global_floor, A_CRUISE_MIN)
+      global_floor = min(global_floor, -self.curve_brake)
     if navigation_target is not None and not force_decel:
       # A later turn approach must remain reachable with a soft cruise profile.
       navigation_brake = NAVIGATION_CATCH_UP_BRAKE_MAGNITUDE if self.navigation_auto_drive else NAVIGATION_BRAKE_MAGNITUDE
