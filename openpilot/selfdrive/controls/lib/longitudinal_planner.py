@@ -34,6 +34,7 @@ from openpilot.starpilot.navigation.slowdown import DEFAULT_SLOWDOWN_PERCENT
 from openpilot.starpilot.car.tesla.preap_adaptive import startup_owner as preap_adaptive_owner
 from openpilot.starpilot.longitudinal.vehicle_policy import forecast_should_stop, planner_cost_owner, far_follow_owner
 from openpilot.starpilot.longitudinal.accord_11g_bends import bend_limits as accord_11g_bend_limits
+from openpilot.starpilot.longitudinal.accord_11g_catch_up import gentle_catch_up, supported as gentle_catch_up_supported
 from openpilot.starpilot.longitudinal.cruise_ceiling import CruiseCeiling, CurveCeiling, select_cruise_ceiling, select_curve_ceiling
 from openpilot.starpilot.longitudinal.profile_runtime import (AppliedProfile, ProfileSmoother, ProfileTuning, SelectedProfileTuning,
                                                              TRAFFIC_CRUISE_BRAKE_MAGNITUDE)
@@ -171,6 +172,7 @@ class LongitudinalPlanner:
     self.gentle_curve_slowdown = True
     accord_bends = accord_11g_bend_limits(CP)
     self.curve_brake = abs(A_CRUISE_MIN) if accord_bends is None else accord_bends.brake
+    self.gentle_catch_up = gentle_catch_up_supported(CP)
     self.personality_accel_boost = PersonalityAccelBoost(dt)
     self.personality_boost_scale = 1.0
     self.excess_personality_boost = 0.0
@@ -461,6 +463,9 @@ class LongitudinalPlanner:
     output_should_stop_mpc = forecast_should_stop(
       self.CP, self.v_desired_trajectory, CONTROL_N_T_IDX, action_t,
       fallback=should_stop(v_ego, output_a_target_mpc, self.stop_speed))
+    if self.gentle_catch_up and profile_eligible and not reset_state:
+      output_a_target_mpc = gentle_catch_up(float(output_a_target_mpc), float(a_prev), float(v_ego), leads[0], self.dt,
+                                            signaling=sm['carState'].leftBlinker or sm['carState'].rightBlinker)
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
     if (self.force_stop_plan.resume_override and not self.force_stop_plan.forcing and
