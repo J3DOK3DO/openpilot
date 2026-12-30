@@ -6,7 +6,8 @@ from multiprocessing import Process
 
 from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.models.receipt import process_start_ticks, read_receipt, read_pair_receipt
-from openpilot.starpilot.models.recovery import KILL_GRACE_NS, STARTUP_FALLBACK_EXIT, ModelRecoveryOwner, RecoveryEvidence
+from openpilot.starpilot.models.recovery import (KILL_GRACE_NS, STARTUP_FALLBACK_EXIT, USB_GUARD_EXITS, WAIT_GUARD_EXIT,
+                                                   ModelRecoveryOwner, RecoveryEvidence)
 from openpilot.starpilot.models.status import ModelVariant
 from openpilot.system.manager.process import PythonProcess, join_process, launcher
 
@@ -28,6 +29,16 @@ class ModeldProcess(PythonProcess):
     self.recovery = ModelRecoveryOwner()
     self.context_ready = False
     self.launch_drive_id = 0
+    self.big_pid = 0
+
+  def _chestnut_exit(self) -> str | None:
+    assert self.proc is not None
+    code = self.proc.exitcode
+    if code == STARTUP_FALLBACK_EXIT:
+      return 'small-after-startup-exit'
+    if code in USB_GUARD_EXITS or (code == WAIT_GUARD_EXIT and 0 < self.big_pid == self.proc.pid):
+      return 'small-after-usb-exit'
+    return None
 
   def observe(self, sm, started):
     now = time.monotonic_ns()
@@ -39,6 +50,8 @@ class ModeldProcess(PythonProcess):
     pair = read_pair_receipt() if alive else None
     pair_matches = pair is not None and identity == (pair.pid, pair.process_start_ticks)
     matches = load is not None and identity == (load.pid, load.process_start_ticks)
+    if alive and (pair_matches or (matches and load.variant == ModelVariant.CHESTNUT)):
+      self.big_pid = pid
     cameras = []
     for service in ('narrowRoadCameraState', 'wideRoadCameraState'):
       if sm.seen[service] and sm.valid[service] and sm.alive[service]:
@@ -54,16 +67,18 @@ class ModeldProcess(PythonProcess):
                     0 < int(sm.logMonoTime['deviceState']) <= now <= int(sm.logMonoTime['deviceState']) + 1_000_000_000)
     self.context_ready = bool(device_fresh and started)
     if (self.context_ready and self.proc is not None and not alive and not self.shutting_down and
-        self.proc.exitcode == STARTUP_FALLBACK_EXIT and self.recovery.phase == 'monitor' and
+        (exit_action := self._chestnut_exit()) is not None and self.recovery.phase == 'monitor' and
         not self.recovery.small_only and 0 < self.launch_drive_id == evidence.drive_id):
-      # Only our explicitly failed startup may request this one fresh process.
+      # Only our explicitly failed startup or a failed Chestnut USB transfer may
+      # request this one fresh process.
       # Never reuse the old GPU context or retry an arbitrary Small crash.
+      exitcode = self.proc.exitcode
       self.proc.join(timeout=0)
       self.proc = None
       self.recovery.drive_id = evidence.drive_id
       self.recovery.small_only = True
       self.recovery.phase = 'small'
-      cloudlog.event('modeld.recovery', action='small-after-startup-exit', pid=pid, drive=evidence.drive_id)
+      cloudlog.event('modeld.recovery', action=exit_action, exitcode=exitcode, pid=pid, drive=evidence.drive_id)
       return
     if not device_fresh and self.recovery.phase == 'monitor':
       self.recovery._withdraw()

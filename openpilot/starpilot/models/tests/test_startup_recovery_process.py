@@ -3,8 +3,9 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from openpilot.starpilot.models.recovery import STARTUP_FALLBACK_EXIT
+from openpilot.starpilot.models.recovery import STARTUP_FALLBACK_EXIT, USB_GUARD_EXITS, WAIT_GUARD_EXIT
 from openpilot.starpilot.models.recovery_process import ModeldProcess
+from openpilot.starpilot.models.status import ModelVariant
 from openpilot.starpilot.models.tests.test_recovery import BASE
 from openpilot.starpilot.models.tests.test_recovery_process import Feed
 
@@ -51,6 +52,52 @@ def test_startup_restart_requires_owned_exit_and_current_drive(alive, exitcode, 
   else:
     child.join.assert_not_called()
     assert owner.proc is child
+
+
+def _observe_exit(exitcode, *, ran_big, small_only=False):
+  owner = ModeldProcess('modeld', 'module', lambda *args: True)
+  child = Mock(pid=123, exitcode=None)
+  owner.proc = child
+  owner.launch_drive_id = owner.recovery.drive_id = BASE
+  owner.recovery.small_only = small_only
+  load = Mock(pid=123, process_start_ticks=456, loaded_mono_ns=BASE + 1,
+              variant=ModelVariant.CHESTNUT if ran_big else ModelVariant.SMALL)
+  with patch('openpilot.starpilot.models.recovery_process.time.monotonic_ns', return_value=BASE + 2_000_000_000), \
+       patch('openpilot.starpilot.models.recovery_process.process_start_ticks', return_value=456), \
+       patch('openpilot.starpilot.models.recovery_process.read_pair_receipt', return_value=None), \
+       patch('openpilot.starpilot.models.recovery_process.read_receipt', return_value=load), \
+       patch('openpilot.starpilot.models.recovery_process.Process') as spawn:
+    child.is_alive.return_value = True
+    owner.observe(Feed(2.), True)
+    child.is_alive.return_value, child.exitcode = False, exitcode
+    owner.observe(Feed(2.), True)
+    owner.start()
+    owner.start()
+  return spawn
+
+
+@pytest.mark.parametrize('exitcode,ran_big,restarts', [
+  *((code, True, True) for code in (73, 76, 77, 78, 79, 80, 81)),
+  (77, False, True),   # the transfer failed while Big was still loading
+  (73, False, False),  # the on-device GPU's own wait limit
+  (74, True, False), (82, True, False), (1, True, False), (0, True, False), (-11, True, False),
+])
+def test_lost_chestnut_usb_starts_small_once(exitcode, ran_big, restarts):
+  spawn = _observe_exit(exitcode, ran_big=ran_big)
+  if restarts:
+    spawn.assert_called_once()
+    assert spawn.call_args.kwargs['args'] == ('module', 'modeld', True)
+  else:
+    spawn.assert_not_called()
+  _observe_exit(exitcode, ran_big=False, small_only=True).assert_not_called()
+
+
+def test_usb_guard_exits_match_the_guard_source():
+  import re
+  from pathlib import Path
+  source = (Path(__file__).resolve().parents[1] / 'runtime_bridge/usb_guards.c').read_text()
+  codes = {int(code) for code in re.findall(r'_exit\((\d+)\)', source)}
+  assert codes == USB_GUARD_EXITS | {WAIT_GUARD_EXIT, 74, 82}  # 74 is a failed clock, 82 a misused guard
 
 
 def test_launch_records_current_drive_and_never_retries_failed_small():

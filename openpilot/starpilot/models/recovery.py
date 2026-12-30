@@ -12,6 +12,10 @@ CAMERA_MAX_AGE_NS = 200_000_000
 INT_GRACE_NS = 500_000_000
 KILL_GRACE_NS = 1_000_000_000
 STARTUP_FALLBACK_EXIT = 75
+# runtime_bridge/usb_guards.c ends modeld at once when a Chestnut USB transfer fails.
+USB_GUARD_EXITS = frozenset(range(76, 82))
+# The guards' 30 s wait limit is shared with the on-device GPU, so it counts only after Big ran.
+WAIT_GUARD_EXIT = 73
 
 
 @dataclass(frozen=True)
