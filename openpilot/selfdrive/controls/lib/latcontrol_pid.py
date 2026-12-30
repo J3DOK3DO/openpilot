@@ -6,6 +6,7 @@ from openpilot.common.constants import CV
 from openpilot.common.scalar_clip import clip_scalar
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.common.pid import PIDController
+from openpilot.starpilot.lateral.accord_11g_yield import DriverYield, supported as driver_yield_supported
 
 
 class LatControlPID(LatControl):
@@ -22,6 +23,7 @@ class LatControlPID(LatControl):
       CP.carFingerprint == HONDA_CAR.HONDA_ACCORD and not CP.openpilotLongitudinalControl and
       not (CP.flags & (HondaFlags.EPS_MODIFIED | HondaFlags.EPS_ANGLE_LOOP_FW | HondaFlags.EPS_FW_UNREAD))
     )
+    self.driver_yield = DriverYield(dt) if driver_yield_supported(CP) else None
     self.ff_factor = CP.lateralTuning.pid.kf
     self.get_steer_feedforward = CI.get_steer_feedforward_function()
     self.automatic_pid_previous_setpoint = None
@@ -47,6 +49,8 @@ class LatControlPID(LatControl):
     pid_log.angleError = error
     if not active:
       output_torque = 0.0
+      if self.driver_yield is not None:
+        self.driver_yield.reset()
       self.automatic_pid_previous_setpoint = None
       pid_log.active = False
 
@@ -68,6 +72,8 @@ class LatControlPID(LatControl):
       )
       error = error_for_frame(self, CS, error, active=active, limited=steer_limited_by_safety or curvature_limited)
       freeze_integrator = steer_limited_by_safety or CS.steeringPressed or CS.vEgo < 5
+      if self.driver_yield is not None and self.driver_yield.amount > 0.:
+        freeze_integrator = True
 
       if self.fit_pid_reset and CS.steeringPressed:
         self.pid.reset()
@@ -90,6 +96,8 @@ class LatControlPID(LatControl):
         active=active,
         limited=steer_limited_by_safety or curvature_limited,
       )
+      if self.driver_yield is not None:
+        output_torque = self.driver_yield.limit(output_torque, CS.steeringTorque, desired_curvature * CS.vEgo ** 2, self.steer_max)
       pid_log.active = True
       pid_log.p = float(self.pid.p)
       pid_log.i = float(self.pid.i)
