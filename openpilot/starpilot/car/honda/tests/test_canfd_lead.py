@@ -7,8 +7,9 @@ from opendbc.car.honda.values import CAR, HondaFlags
 from openpilot.cereal import log, messaging
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA, RadarD
-from openpilot.starpilot.car.honda.canfd_lead import (FOLLOW_HOLD, FOLLOW_RAISE, HALF_WIDTH, HINT_BRAKING, HINT_PROB, HINT_ROOM, HINT_SLOWER,
-                                                        HINT_TIME, HOLD, MIN_DISTANCE, MIN_SPEED, SETTLED, SWING_DISTANCE,
+from openpilot.starpilot.car.honda.canfd_lead import (BRAKE_CAMERA, BRAKE_DISAGREE, BRAKE_DISTANCE, BRAKE_HOLD, BRAKE_MAX, BRAKE_MIN_SPEED, BRAKE_RATIO,
+                                                        BRAKE_WINDOW, FOLLOW_HOLD, FOLLOW_RAISE, HALF_WIDTH, HINT_BRAKING, HINT_PROB, HINT_ROOM,
+                                                        HINT_SLOWER, HINT_TIME, HOLD, MIN_DISTANCE, MIN_SPEED, SETTLED, SWING_DISTANCE,
                                                         CameraHint, CanfdLeadPolicy, braking_needed, supported)
 
 V = 30.0
@@ -196,6 +197,75 @@ def test_following_raise_is_bounded_and_gradual():
       assert out['vLead'] <= lead['vLead'] + policy.raise_limit + 1e-6 and out['dRel'] == lead['dRel']
 
 
+def braking_car(slope=-4.0, distance=34.0, time=BRAKE_WINDOW, offset=0.0, v_ego=V, policy=None, steady=BRAKE_HOLD):
+  """A car at our speed that has been braking for time. Returns the policy and the car's speed now."""
+  policy, speed = policy or CanfdLeadPolicy(), v_ego
+  for _ in range(round(steady / DT_MDL)):
+    policy.nearest.update(v_ego, [(1, distance, offset, 0.0)])
+  for _ in range(round(time / DT_MDL) + 1):
+    policy.nearest.update(v_ego, [(1, distance, offset, speed - v_ego)])
+    speed += slope * DT_MDL
+  return policy, speed
+
+
+def test_hard_braking_ahead_uses_the_lists_deceleration():
+  # recorded: the camera read -1.4 while the car ahead braked with -4
+  policy, speed = braking_car(slope=-4.0, distance=25.0, time=1.5)
+  assert policy.lead_acceleration(camera(distance=24.0, speed=speed, accel=-1.4), V) == pytest.approx(-4.0, abs=0.05)
+
+
+@pytest.mark.parametrize('kw, lead', [
+  ({'slope': -1.0}, {}), ({'distance': BRAKE_DISTANCE + 1.0}, {'distance': BRAKE_DISTANCE + 1.0}), ({'offset': HALF_WIDTH + 0.1}, {}),
+  ({'steady': 0.0, 'time': BRAKE_HOLD - 0.2}, {}), ({'v_ego': BRAKE_MIN_SPEED - 0.1}, {}),
+  ({}, {'accel': 0.0}), ({}, {'accel': 0.1 - BRAKE_CAMERA}), ({}, {'accel': float('nan')}), ({}, {'speed': float('nan')}),
+  ({}, {'distance': 12.0}), ({}, {'distance': 60.0}), ({}, {'accel': -4.5}),
+])
+def test_otherwise_the_cameras_reading_stays(kw, lead):
+  policy, speed = braking_car(**({'time': 1.0} | kw))
+  assert policy.lead_acceleration(camera(**({'distance': kw.get('distance', 34.0) - 1.0, 'speed': speed, 'accel': -1.5} | lead)), kw.get('v_ego', V)) is None
+
+
+def test_a_far_slower_camera_reading_means_another_car():
+  policy, speed = braking_car(time=1.0)
+  near, far = (camera(distance=33.0, speed=speed - d, accel=-1.5) for d in (BRAKE_DISAGREE - 0.5, BRAKE_DISAGREE + 0.5))
+  assert policy.lead_acceleration(near, V) is not None and policy.lead_acceleration(far, V) is None
+
+
+def test_it_ends_when_the_camera_sees_the_braking_end():
+  policy, speed = braking_car(distance=25.0, time=1.5)
+  got = [policy.lead_acceleration(camera(distance=24.0, speed=speed, accel=a), V) for a in (-2.0, -0.8, -0.5, -0.1)]
+  assert got[0] == pytest.approx(-4.0, abs=0.05)
+  assert got[1] == pytest.approx(-0.8 * BRAKE_RATIO) and got[2] == pytest.approx(-0.5 * BRAKE_RATIO)
+  assert got[3] is None
+
+
+def test_it_is_bounded_and_fades_with_the_room():
+  policy, speed = braking_car(slope=-9.0, distance=25.0, time=0.8)
+  assert policy.lead_acceleration(camera(distance=24.0, speed=speed, accel=-3.0), V) == pytest.approx(-BRAKE_MAX)
+  got = []
+  for distance in (21.0, 25.0, 30.0, 58.0):
+    policy, speed = braking_car(slope=-3.0, distance=distance)
+    got.append(policy.lead_acceleration(camera(distance=distance - 1.0, speed=speed, accel=-1.5), V) or -1.5)
+  assert got == sorted(got) and got[0] == pytest.approx(-3.0, abs=0.05) and got[0] < got[1] < got[-1] == -1.5
+
+
+def test_a_new_or_jumping_object_starts_over():
+  for change in ((2, 33.0), (1, 45.0)):
+    policy, speed = braking_car(time=1.0)
+    policy.nearest.update(V, [(*change, 0.0, speed - V)])
+    assert policy.nearest.deceleration == 0.0
+  policy, _ = braking_car(time=1.0)
+  policy.reset()
+  assert policy.nearest.deceleration == 0.0
+
+
+def test_only_leads_that_are_the_braking_car_change():
+  policy, _ = braking_car(time=1.0)
+  same, other = camera(distance=33.0, accel=-1.5), camera(distance=70.0, accel=-1.5)
+  assert policy.braking(same, -4.0) == same | {'aLeadK': -4.0} and policy.braking(other, -4.0) == other
+  assert policy.braking(same | {'aLeadK': -4.5}, -4.0) == same | {'aLeadK': -4.5} and policy.braking(None, -4.0) is None
+
+
 class SM(dict):
   def __init__(self, data):
     super().__init__(data)
@@ -324,6 +394,19 @@ def test_radard_smooths_both_leads_while_following():
     radard.update(sm, sm['radarTracks'])
   assert radard.radar_state is not None
   assert radard.radar_state.leadOne.vLead == pytest.approx(V) and radard.radar_state.leadTwo.vLead == pytest.approx(V)
+
+
+def test_radard_hands_the_planner_the_real_braking():
+  sm, radard, speed = scene(0.99), RadarD(honda_canfd_lead=True), V
+  for i in range(round((BRAKE_HOLD + 1.0) / DT_MDL)):
+    speed -= 4.0 * DT_MDL if i * DT_MDL >= BRAKE_HOLD else 0.0
+    sm['radarTracks'].points[0].dRel, sm['radarTracks'].points[0].vRel = 30.0, speed - V
+    for lead in sm['modelV2'].leadsV3:
+      lead.x, lead.v, lead.a, lead.prob = [29.0 + RADAR_TO_CAMERA], [speed], [-1.5], 0.99
+    radard.update(sm, sm['radarTracks'])
+  assert radard.radar_state is not None
+  for lead in (radard.radar_state.leadOne, radard.radar_state.leadTwo):
+    assert lead.present and lead.aLeadK == pytest.approx(-4.0, abs=0.1) and lead.vLead == pytest.approx(speed, abs=0.1)
 
 
 @pytest.mark.parametrize('kw, car', [({}, {'leftBlinker': True}), ({}, {'rightBlinker': True}), ({'use_voacc': True}, {})])

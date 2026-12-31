@@ -18,6 +18,10 @@ Behind a car at about our own speed the camera reads its speed a few km/h too sl
 catch up again and again. There the list's steadier speed replaces it, for both of the model's leads. It may then be
 faster than the camera by FOLLOW_RAISE at most, and not at all while closing in, at a short gap, when the camera sees
 it brake, after a swing, or when the two disagree by more than twice that.
+
+When the car ahead brakes hard the camera sees it, but reads only about half of it. The planner then expects that car to
+keep more speed than it will and brakes late. The list's speed gives the real deceleration, so within BRAKE_DISTANCE the
+lead gets that instead, for as long as the camera sees the car brake and to the extent that we need to brake for it.
 """
 import math
 from collections import deque
@@ -56,6 +60,18 @@ FOLLOW_CLOSING = (2.0, 3.0)  # m/s; full raise below the first, none above the s
 FOLLOW_GAP = (1.6, 2.0)  # s; none below the first, full above the second
 FOLLOW_LEAD_BRAKE = (-0.5, -1.0)  # m/s2 seen by the camera, which notices braking 0.3 s before the list; none below the second
 FOLLOW_NEARER = 0.15  # the camera's car may be this much nearer than the object, else it may be a car cutting in
+BRAKE_HOLD = 1.5  # s as the nearest object in our path
+BRAKE_WINDOW = 0.6  # s of the list's speed the deceleration is taken from
+BRAKE_DISTANCE = 60.0  # m; the list's speed does not swing closer than this
+BRAKE_LIST = 1.5  # m/s2 in the list
+BRAKE_CAMERA = 0.4  # m/s2 seen by the camera
+BRAKE_RATIO = 3.0  # at most this many times what the camera sees, so it ends when the car ahead stops braking
+BRAKE_MAX = 5.0  # m/s2
+BRAKE_DISAGREE = 3.5  # m/s the list may be faster than the camera; it follows braking later
+BRAKE_AHEAD = 1.5  # s the car ahead is expected to keep braking
+BRAKE_ROOM = 10.0  # m left behind it
+BRAKE_NEEDED = (0.8, 1.6)  # m/s2 we then need ourselves; no change below the first, all of it above the second
+BRAKE_MIN_SPEED = 8.0  # m/s
 MATCH = 0.3  # of the larger distance; the camera reads far cars up to a third too far away
 
 
@@ -120,8 +136,44 @@ class CameraHint:
     return max(p for p, _ in self.recent) >= HINT_PROB or float(np.median([v for _, v in self.recent])) <= -HINT_SLOWER
 
 
-def braking_needed(distance: float, closing: float) -> float:
-  return closing ** 2 / (2.0 * max(distance - HINT_ROOM, 1.0)) if closing > 0.0 else 0.0
+def braking_needed(distance: float, closing: float, room: float = HINT_ROOM) -> float:
+  return closing ** 2 / (2.0 * max(distance - room, 1.0)) if closing > 0.0 else 0.0
+
+
+class NearestObject:
+  """The nearest object in our path and how hard it brakes. Unlike the rest of this file it also works below MIN_SPEED."""
+  def __init__(self, dt: float):
+    self.dt = dt
+    self.speeds: deque[float] = deque(maxlen=max(round(BRAKE_WINDOW / dt), 2) + 1)
+    self.reset()
+
+  def reset(self) -> None:
+    self.identifier: int | None = None
+    self.distance = 0.0
+    self.time = 0.0
+    self.speeds.clear()
+
+  def update(self, v_ego: float, objects: Iterable[tuple[int, float, float, float]]) -> None:
+    in_path = [o for o in objects if all(math.isfinite(x) for x in o[1:]) and abs(o[2]) <= HALF_WIDTH and o[1] > 0.0]
+    if v_ego < BRAKE_MIN_SPEED or not in_path:
+      self.reset()
+      return
+    identifier, distance, _, v_rel = min(in_path, key=lambda o: o[1])
+    if identifier != self.identifier or abs(distance - self.distance) > MAX_STEP:
+      self.reset()
+    self.identifier, self.distance = identifier, distance
+    self.time += self.dt
+    self.speeds.append(v_ego + v_rel)
+
+  @property
+  def deceleration(self) -> float:
+    """Slope of the speed over BRAKE_WINDOW, positive when braking; 0 until it is known."""
+    if self.time < BRAKE_HOLD or len(self.speeds) < (self.speeds.maxlen or 0):
+      return 0.0
+    return -float(np.polyfit(np.arange(len(self.speeds)) * self.dt, list(self.speeds), 1)[0])
+
+  def is_car_of(self, lead: dict) -> bool:
+    return self.identifier is not None and (1.0 - FOLLOW_NEARER) * self.distance <= lead['dRel'] <= self.distance / (1.0 - MATCH)
 
 
 class CanfdLeadPolicy:
@@ -131,6 +183,7 @@ class CanfdLeadPolicy:
     self.history: dict[int, deque[tuple[float, float]]] = {}
     self.speeds: dict[int, SpeedTrack] = {}
     self.hint = CameraHint(dt)
+    self.nearest = NearestObject(dt)
     self.followed: tuple[int, float, float] | None = None  # id, distance, speed
     self.follow_time = 0.0
     self.raise_limit = 0.0
@@ -138,6 +191,7 @@ class CanfdLeadPolicy:
   def reset(self) -> None:
     self.history = {}
     self.speeds = {}
+    self.nearest.reset()
     self.follow_reset()
 
   def follow_reset(self) -> None:
@@ -236,6 +290,26 @@ class CanfdLeadPolicy:
       speed = camera['vLead'] + min(difference, limit)
     return camera | {'vRel': speed - v_ego, 'vLead': speed, 'vLeadK': speed}
 
+  def lead_acceleration(self, camera: dict, v_ego: float) -> float | None:
+    """How the car ahead really brakes, as far as that matters for us; None when the camera's reading will do."""
+    seen, listed = -camera['aLeadK'], self.nearest.deceleration
+    if (not math.isfinite(seen + camera['vLead']) or seen < BRAKE_CAMERA or listed < BRAKE_LIST or self.nearest.distance > BRAKE_DISTANCE or
+        not self.nearest.is_car_of(camera)):
+      return None
+    speed = self.nearest.speeds[-1]
+    if speed - camera['vLead'] > BRAKE_DISAGREE:
+      return None
+    braking = min(listed, BRAKE_RATIO * seen, BRAKE_MAX)
+    closing = v_ego - (min(speed, camera['vLead']) - braking * BRAKE_AHEAD)
+    needed = braking_needed(min(self.nearest.distance, camera['dRel']), closing, BRAKE_ROOM)
+    share = float(np.interp(needed, BRAKE_NEEDED, (0.0, 1.0)))
+    return -(seen + share * (braking - seen)) if share > 0.0 and braking > seen else None
+
+  def braking(self, lead: dict | None, accel: float) -> dict | None:
+    if lead is None or not self.nearest.is_car_of(lead):
+      return lead
+    return lead | {'aLeadK': min(lead['aLeadK'], accel)}
+
   def update(self, sm, radar_state, v_ego: float) -> None:
     self.hint.observe(sm)
     cs = sm['carState']
@@ -248,7 +322,11 @@ class CanfdLeadPolicy:
     self.observe_follow(v_ego, objects)
     if better is None and one is not None:
       better = self.follow(one, v_ego)
+    second = self.follow(two, v_ego) if two is not None else None
+    self.nearest.update(v_ego, objects)
+    if one is not None and (accel := self.lead_acceleration(one, v_ego)) is not None:
+      better, second = self.braking(better or one, accel), self.braking(second or two, accel)
     if better is not None:
       radar_state.leadOne = better
-    if two is not None and (better := self.follow(two, v_ego)) is not None:
-      radar_state.leadTwo = better
+    if second is not None:
+      radar_state.leadTwo = second
