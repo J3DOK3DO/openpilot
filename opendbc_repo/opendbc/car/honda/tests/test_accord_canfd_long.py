@@ -11,7 +11,8 @@ from opendbc.car.can_definitions import CanData
 from opendbc.car.honda import lane_path
 from opendbc.car.honda.canfd_longitudinal import (BRAKE_FAULT_WINDOW_FRAMES, CANFD_DTC_ADDRS, HANDOVER_TIMEOUT_FRAMES, RELAY_TIMEOUT_FRAMES, HandoverFault,
                                                   CanfdBoschLongitudinal, CanfdDashContent, CanfdRadarTracker,
-                                                  RADAR_COM_CONT_DISABLE, RADAR_DIAG_ADDR, RADAR_EXT_DIAG_SESSION, get_wind_brake_mps2,
+                                                  RADAR_COM_CONT_DISABLE, RADAR_DIAG_ADDR, RADAR_EXT_DIAG_SESSION, ROLL_TICKS,
+                                                  get_wind_brake_mps2,
                                                   qualified)
 from opendbc.car.honda.hud_objects import LAT_SCALE, HudObjectAuthor, ModelLead
 from opendbc.car.honda.interface import CarInterface
@@ -1021,6 +1022,79 @@ def test_brake_request_stays_on_while_stopping_and_near_a_stop():
   # never while openpilot isn't controlling speed
   lon = CanfdBoschLongitudinal(cp, CarControllerParams(cp))
   assert not lon.update(_cc(-2.0, long_active=False), _CS(20.0), -2.0)[3]
+
+
+# Gentle slowing that neither gas nor brake delivers: v 31 m/s, -0.45 asked, a slight climb puts the force just below 0
+ROLL_V, ROLL_ASK, ROLL_PITCH = 31.0, -0.45, 0.015
+
+
+def rolling(ticks=0, ask=ROLL_ASK, a_ego=-0.2, pitch=ROLL_PITCH):
+  cp = final_cp()
+  lon = CanfdBoschLongitudinal(cp, CarControllerParams(cp))
+  lon.observe_orientation([0.0, pitch, 0.0])
+  out = [lon.update(_cc(ask), _CS(ROLL_V, a_ego), ask) for _ in range(ticks)]
+  return lon, out
+
+
+def test_brake_is_requested_when_rolling_stays_short_of_the_asked_slowing():
+  lon, out = rolling(200)
+  first = next(i for i, (_, _, _, braking) in enumerate(out) if braking)
+  assert first == ROLL_TICKS - 1
+  assert all(gas == 0.0 and -0.12 < force <= 0.0 for _, gas, force, _ in out[:first])  # it really was between gas and brake
+  for accel, gas, force, braking in out[first:]:  # stays on and only ever holds what was asked
+    assert braking and gas == 0.0 and force < 0.0 and accel == pytest.approx(ROLL_ASK)
+  # also once the car then does what is asked
+  assert all(lon.update(_cc(ROLL_ASK), _CS(ROLL_V, ROLL_ASK), ROLL_ASK)[3] for _ in range(100))
+
+
+@pytest.mark.parametrize("ask,a_ego,pitch", (
+  (ROLL_ASK, ROLL_ASK + 0.05, ROLL_PITCH),  # the car does what is asked
+  (-0.2, 0.1, -0.007),                      # barely any slowing asked
+  (ROLL_ASK, -0.2, 0.06),                   # a real climb: gas is needed to slow this gently
+))
+def test_rolling_is_left_alone_when_nothing_is_missing(ask, a_ego, pitch):
+  lon, out = rolling(200, ask, a_ego, pitch)
+  assert not lon.roll_brake and not any(braking for _, _, _, braking in out)
+
+
+def test_a_short_shortfall_never_requests_the_brake():
+  # the car's normal delay after a new request
+  lon, _ = rolling()
+  for _ in range(20):
+    for _ in range(ROLL_TICKS - 1):
+      assert not lon.update(_cc(ROLL_ASK), _CS(ROLL_V, -0.2), ROLL_ASK)[3]
+    assert not lon.update(_cc(ROLL_ASK), _CS(ROLL_V, ROLL_ASK), ROLL_ASK)[3]
+
+
+def test_rolling_brake_is_released_when_less_slowing_is_asked():
+  lon, _ = rolling(ROLL_TICKS)
+  assert lon.roll_brake
+  assert lon.update(_cc(-0.2), _CS(ROLL_V, -0.3), -0.2)[3]  # no flicker while the request eases a little
+  assert not lon.update(_cc(-0.1), _CS(ROLL_V, -0.3), -0.1)[3] and not lon.roll_brake
+  accel, gas, _, braking = lon.update(_cc(0.3), _CS(ROLL_V, 0.0), 0.3)
+  assert accel == pytest.approx(0.3) and gas > 0.0 and not braking
+
+
+@pytest.mark.parametrize("who", ("gas", "brake", "disengaged", "stopping", "invalid"))
+def test_rolling_brake_never_outlives_speed_control(who):
+  lon, _ = rolling(ROLL_TICKS)
+  assert lon.roll_brake
+  cc, cs = _cc(ROLL_ASK), _CS(ROLL_V, -0.2)
+  if who == "gas":
+    cs.out.gasPressed = True
+  elif who == "brake":
+    cs.out.brakePressed = True
+  elif who == "disengaged":
+    cc = _cc(0.0, long_active=False)
+  elif who == "stopping":
+    cc = _cc(ROLL_ASK, state=LongCtrlState.stopping)
+  else:
+    cs.out.aEgo = float("nan")
+  braking = lon.update(cc, cs, cc.actuators.accel)[3]
+  assert not lon.roll_brake and lon.roll_ticks == 0
+  assert braking == (who in ("stopping", "invalid"))  # those keep the brake for their own reasons
+  if who != "stopping":  # and it needs the full time again
+    assert not lon.update(_cc(ROLL_ASK), _CS(ROLL_V, -0.2), ROLL_ASK)[3] or who == "invalid"
 
 
 @pytest.mark.parametrize("faster_takeoffs", (False, True))

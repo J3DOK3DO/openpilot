@@ -348,6 +348,17 @@ def stopping_output(output: float, target: float, should_stop: bool, v_ego: floa
   return output
 
 
+# Gentle slowing between gas and brake. With no gas and no BRAKE_REQUEST the car only rolls, and whether that is the
+# slowing asked for rests on the hill, wind and learned offsets below. When they are a little high the car slows less than
+# asked (drive logs: about 0.2 m/s^2 short for 8 s on a slight climb), the gap shrinks and firmer braking follows. With
+# BRAKE_REQUEST on, the car holds the asked slowing by itself, so it is requested once the shortfall has lasted.
+ROLL_ASK_ON = -0.25     # m/s^2: only when at least this much slowing is asked
+ROLL_ASK_OFF = -0.15    # m/s^2: released once less than this is asked
+ROLL_SHORTFALL = 0.1    # m/s^2 the measured slowing must stay short of the asked
+ROLL_FORCE_MAX = 0.1    # m/s^2 of gas pedal force: above this the gas is really wanted
+ROLL_TICKS = 25         # 50 Hz ticks (0.5 s), longer than the car needs to answer a new request
+
+
 def get_wind_brake_mps2(v_ego: float) -> float:
   return float(np.interp(v_ego, [0.0, 13.4, 22.4, 31.3, 40.2], [0.000, 0.049, 0.136, 0.267, 0.441]))
 
@@ -378,6 +389,8 @@ class CanfdBoschLongitudinal:
     self.last_accel_request = 0.0
     self.braking = False  # BRAKE_REQUEST, with the classic Bosch hysteresis
     self.gas_alpha = 0.0
+    self.roll_ticks = 0  # how long the car has slowed less than asked without gas or brake
+    self.roll_brake = False  # BRAKE_REQUEST because of it
     # Low-speed extra brake: integrates the decel shortfall while asking to slow below 3 m/s
     self.brake_pid = PIDController(k_p=0.0, k_i=1.0, pos_limit=0.0, neg_limit=-2.0, rate=50)
     self.set_factors(1.0, 1.0)
@@ -402,6 +415,7 @@ class CanfdBoschLongitudinal:
     """A speed, measured accel or request that isn't a finite number: no gas, keep any braking asked for, and start the
     helpers afresh. Nothing is learned from it."""
     self.brake_pid.reset()
+    self.roll_ticks, self.roll_brake = 0, False
     brake = min(float(accel), 0.0) if math.isfinite(accel) else 0.0
     self.accel = float(np.clip(brake, self.params.BOSCH_ACCEL_MIN, 0.0))
     self.last_applied_brake = self.last_accel_request = self.accel
@@ -409,6 +423,21 @@ class CanfdBoschLongitudinal:
     gas_pedal_force = self.accel if self.accel < 0.0 else 0.0
     self.braking = gas_pedal_force < 0.0
     return self.accel, self.gas, gas_pedal_force, self.braking
+
+  def _update_roll_brake(self, CC, CS, target_accel, gas_pedal_force):
+    """Whether gentle slowing needs BRAKE_REQUEST because rolling alone stays short of it (see ROLL_ASK_ON)."""
+    in_control = (CC.longActive and CC.actuators.longControlState == LongCtrlState.pid and
+                  not CS.out.gasPressed and not CS.out.brakePressed and CS.out.vEgo >= 3.0)
+    if not in_control or target_accel > ROLL_ASK_OFF:
+      if self.roll_brake and not in_control:
+        self.braking = False  # the hysteresis must not carry this request on for someone else
+      self.roll_ticks, self.roll_brake = 0, False
+      return False
+    short = (not self.braking and target_accel < ROLL_ASK_ON and gas_pedal_force < ROLL_FORCE_MAX and
+             CS.out.aEgo - target_accel > ROLL_SHORTFALL)
+    self.roll_ticks = self.roll_ticks + 1 if short else 0
+    self.roll_brake = self.roll_brake or self.roll_ticks >= ROLL_TICKS
+    return self.roll_brake
 
   def update(self, CC, CS, accel):
     """50 Hz. Returns (accel command, gas command, gas pedal force, braking)."""
@@ -474,6 +503,9 @@ class CanfdBoschLongitudinal:
     # and sending gas, and the car surges ~0.5 m/s^2 and stops twice. Applied after the learners.
     if target_accel < 0.0 and v_ego < 3.0:
       gas_pedal_force = min(gas_pedal_force, -1e-3)
+    roll_brake = self._update_roll_brake(CC, CS, target_accel, gas_pedal_force)
+    if roll_brake:
+      gas_pedal_force = min(gas_pedal_force, -1e-3)
     self.gas = float(np.interp(gas_pedal_force * self.bosch_gas_factor,
                                [0, self.params.BOSCH_GAS_LOOKUP_BP[1]], self.params.BOSCH_GAS_LOOKUP_V))
 
@@ -484,6 +516,6 @@ class CanfdBoschLongitudinal:
     # BRAKE_REQUEST with the classic Bosch hysteresis (on below -0.12, off above -0.02): drive logs showed it flipping
     # for under 0.2 s in heavy braking. Always on while stopping and, as above, for any negative target near a stop, so
     # the final-stop braking is never left to coasting.
-    hold_brake = actuators.longControlState == LongCtrlState.stopping or (target_accel < 0.0 and v_ego < 3.0)
+    hold_brake = actuators.longControlState == LongCtrlState.stopping or (target_accel < 0.0 and v_ego < 3.0) or roll_brake
     self.braking = update_honda_bosch_braking(self.braking, gas_pedal_force, hold_brake, CC.longActive)
     return self.accel, self.gas, gas_pedal_force, self.braking
