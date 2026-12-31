@@ -35,6 +35,7 @@ from openpilot.starpilot.car.tesla.preap_adaptive import startup_owner as preap_
 from openpilot.starpilot.longitudinal.vehicle_policy import forecast_should_stop, planner_cost_owner, far_follow_owner
 from openpilot.starpilot.longitudinal.accord_11g_bends import bend_limits as accord_11g_bend_limits
 from openpilot.starpilot.longitudinal.accord_11g_catch_up import gentle_catch_up, supported as gentle_catch_up_supported
+from openpilot.starpilot.longitudinal.accord_11g_coast_first import coast_first
 from openpilot.starpilot.longitudinal.cruise_ceiling import CruiseCeiling, CurveCeiling, select_cruise_ceiling, select_curve_ceiling
 from openpilot.starpilot.longitudinal.profile_runtime import (AppliedProfile, ProfileSmoother, ProfileTuning, SelectedProfileTuning,
                                                              TRAFFIC_CRUISE_BRAKE_MAGNITUDE)
@@ -466,6 +467,10 @@ class LongitudinalPlanner:
     if self.gentle_catch_up and profile_eligible and not reset_state:
       output_a_target_mpc = gentle_catch_up(float(output_a_target_mpc), float(a_prev), float(v_ego), leads[0], self.dt,
                                             signaling=sm['carState'].leftBlinker or sm['carState'].rightBlinker)
+      if not (self.fcw or force_decel or self.force_stop_plan.forcing or self.force_stop_plan.should_stop or
+              self.force_stop_plan.obstacle_m is not None or output_should_stop_mpc) and self.mpc.solution_status == 0:
+        output_a_target_mpc = coast_first(output_a_target_mpc, float(a_prev), float(v_ego), leads, self.dt,
+                                          signaling=sm['carState'].leftBlinker or sm['carState'].rightBlinker)
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
     if (self.force_stop_plan.resume_override and not self.force_stop_plan.forcing and
