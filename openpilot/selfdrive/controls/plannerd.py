@@ -267,6 +267,7 @@ def starpilot_main():
     curve_host.runtime.comfort_shape = corolla_curve_comfort(CP)
     if (accord_bends := accord_11g_bend_limits(CP)) is not None:
       curve_host.runtime.comfort_limit = accord_bends.lateral_accel
+      curve_host.runtime.margin_ramp = accord_bends.margin_ramp
   curve_status = CurveStatusPublisher() if curve_host is not None else None
   force_stop_owner = EnhancedStopRuntime(params) if CP.openpilotLongitudinalControl else None
   takeoff_preferences = TakeoffPreferences(params) if CP.openpilotLongitudinalControl else None

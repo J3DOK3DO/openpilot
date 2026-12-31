@@ -29,7 +29,8 @@ straight road with an invented speed target.
 
 A vehicle can own part of this: a `ComfortShape` replaces the learned level, and
 `comfort_limit` caps it where the car's steering cannot hold what the driver
-taught it. Neither changes what is learned or saved.
+taught it. `margin_ramp` sets from which curvature the margin for bends that turn
+out tighter applies. None of them changes what is learned or saved.
 
 `TargetFilter` preserves the frozen 20 Hz seeding, filter, release and slew
 behavior. A gap longer than 0.2 seconds resets it; runtime must handle restart and

@@ -18,6 +18,10 @@ MAX_LATERAL_ACCEL = 4.0
 MAX_PROFILE_POINTS = 129
 MAX_STEP_SECONDS = 0.2
 RUNAWAY_MARGIN = 3.0
+# Margin for bends ahead that turn out tighter than the model saw. It grows from none to full between the ramp's curvatures.
+CURVATURE_MARGIN = 0.23
+MARGIN_DISTANCE = 30.0
+MARGIN_RAMP = (0.004, 0.004)
 
 
 @dataclass(frozen=True)
@@ -91,13 +95,23 @@ class Envelope:
   binding_distance_m: float
 
 
+def curvature_margin(curvature: float, ramp: tuple[float, float] = MARGIN_RAMP) -> float:
+  low, high = ramp
+  if curvature >= high:
+    return 1.0 + CURVATURE_MARGIN
+  return 1.0 + CURVATURE_MARGIN * max(curvature - low, 0.0) / (high - low) if high > low else 1.0
+
+
 def evaluate(profile: CurveProfile, comfort: LearnedCurve | ComfortShape, cruise_mps: float, *, weather_reduction: float = 0.0,
-             comfort_limit: float = MAX_LATERAL_ACCEL) -> Envelope:
+             comfort_limit: float = MAX_LATERAL_ACCEL, margin_ramp: tuple[float, float] = MARGIN_RAMP) -> Envelope:
   """Approach envelope only. The caller must qualify freshness and ownership."""
   if not finite_number(cruise_mps) or cruise_mps <= 0 or not finite_number(weather_reduction) or not 0 <= weather_reduction <= 1:
     raise ValueError("invalid cruise or weather input")
   if not finite_number(comfort_limit) or not 0 < comfort_limit <= MAX_LATERAL_ACCEL:
     raise ValueError("invalid comfort limit")
+  if (type(margin_ramp) is not tuple or len(margin_ramp) != 2 or any(not finite_number(k) for k in margin_ramp) or
+      not 0 < margin_ramp[0] <= margin_ramp[1] <= MAX_CURVATURE):
+    raise ValueError("invalid margin ramp")
   # Points the model plans to reach far above both the set and current speed are not on the road ahead.
   runaway = max(cruise_mps, profile.speeds[0]) + RUNAWAY_MARGIN if profile.speeds else math.inf
   result = Envelope(float(cruise_mps), 0.0)
@@ -105,8 +119,8 @@ def evaluate(profile: CurveProfile, comfort: LearnedCurve | ComfortShape, cruise
     if profile.speeds and profile.speeds[index] > runaway:
       continue
     magnitude = abs(curvature)
-    if magnitude >= 0.004 and distance >= 30.0:
-      magnitude *= 1.23
+    if distance >= MARGIN_DISTANCE:
+      magnitude *= curvature_margin(magnitude, margin_ramp)
     magnitude = min(magnitude, MAX_CURVATURE)
     denominator = max(magnitude, 1e-4)
     lateral = min(comfort.comfort(magnitude), comfort_limit) * (1 - weather_reduction)
