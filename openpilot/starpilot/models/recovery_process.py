@@ -51,7 +51,7 @@ class ModeldProcess(PythonProcess):
     pair_matches = pair is not None and identity == (pair.pid, pair.process_start_ticks)
     matches = load is not None and identity == (load.pid, load.process_start_ticks)
     if alive and (pair_matches or (matches and load.variant == ModelVariant.CHESTNUT)):
-      self.big_pid = pid
+      self.big_pid = pid or 0
     cameras = []
     for service in ('narrowRoadCameraState', 'wideRoadCameraState'):
       if sm.seen[service] and sm.valid[service] and sm.alive[service]:
